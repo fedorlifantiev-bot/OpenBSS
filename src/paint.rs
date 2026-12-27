@@ -1,4 +1,5 @@
 //! Shared Cairo painting for the GTK viewport and headless PNG exports.
+use crate::net::{Loaded, Loader};
 use crate::{
     Document, NodeId,
     css::{self, ComputedStyle, StyleMap, Stylesheet},
@@ -9,11 +10,12 @@ use gtk4::{
     gdk_pixbuf::{Pixbuf, PixbufLoader},
     prelude::*,
 };
-use std::{collections::HashMap, f64::consts::FRAC_PI_2, fs, path::Path};
+use std::{collections::HashMap, f64::consts::FRAC_PI_2, path::Path};
 
 pub struct Page {
     pub doc: Document,
     pub styles: StyleMap,
+    pub base: url::Url,
     sizes: ImageSizes,
     images: HashMap<NodeId, Pixbuf>,
 }
@@ -38,37 +40,36 @@ fn decode(data: &[u8]) -> Option<Pixbuf> {
     loader.pixbuf()
 }
 
-fn local_image(base: &Path, src: &str) -> Option<Pixbuf> {
-    let file = base.join(src).canonicalize().ok()?;
-    if !file.starts_with(base) {
-        return None;
-    }
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > 24 * 1024 * 1024 {
-        return None;
-    }
-    decode(&fs::read(file).ok()?)
-}
-
 impl Page {
     /// A base directory enables local images. Without it only embedded demo assets are available.
     pub fn new(doc: Document, extra: &[Stylesheet], base: Option<&Path>) -> Self {
-        let styles = css::compute(&doc, extra);
+        Self::from_loaded(Loader::local(doc, base), extra)
+    }
+    pub fn from_loaded(loaded: Loaded, extra: &[Stylesheet]) -> Self {
+        let Loaded {
+            doc,
+            base,
+            sheets,
+            images: bytes,
+            ..
+        } = loaded;
+        let styles = css::compute_linked(&doc, extra, &sheets);
         let mut images = HashMap::new();
         let mut sizes = ImageSizes::new();
         let mut cache = HashMap::new();
-        let dir = base.and_then(|p| p.canonicalize().ok());
+        let mut remaining = 48_000_000i64;
         for id in doc.by_tag("img") {
             let Some(src) = doc.node(id).attr("src") else {
                 continue;
             };
-            let picture = cache
-                .entry(src.to_owned())
-                .or_insert_with(|| match (base, src) {
-                    (None, "lake.jpg") => decode(include_bytes!("../lake.jpg")),
-                    (None, "peak.png") => decode(include_bytes!("../peak.png")),
-                    _ => local_image(dir.as_ref()?, src),
-                });
+            let picture = cache.entry(src.to_owned()).or_insert_with(|| {
+                if remaining <= 0 {
+                    return None;
+                }
+                let p = decode(bytes.get(src)?)?;
+                remaining -= i64::from(p.width()) * i64::from(p.height());
+                (remaining >= 0).then_some(p)
+            });
             if let Some(p) = picture {
                 sizes.insert(id, (p.width() as f64, p.height() as f64));
                 images.insert(id, p.clone());
@@ -76,6 +77,7 @@ impl Page {
         }
         Self {
             doc,
+            base,
             styles,
             images,
             sizes,

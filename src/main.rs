@@ -1,4 +1,5 @@
 mod window;
+use openbss::net::{DOCUMENT_LIMIT, Loader, Source};
 use std::{
     env, fs,
     io::{self, Read},
@@ -57,7 +58,7 @@ fn run() -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "openbss [--window | --png файл.png | --dom | --tokens | --styles | --layout] [--css файл.css] [файл.html | -]\nРазмер окна или PNG: --width 1024 --height 768\nopenbss --layout [--width 1024] [--height 768] [--wireframe схема.svg] [файл.html | -]\nopenbss --css-tokens файл.css\nБез аргументов: демо в окне. Минус: читать из stdin."
+                    "openbss [--window | --png файл.png | --dom | --tokens | --styles | --layout] [--css файл.css] [URL | файл.html | -]\nРазмер окна или PNG: --width 1024 --height 768\nopenbss --layout [--width 1024] [--height 768] [--wireframe схема.svg] [URL | файл.html | -]\nopenbss --css-tokens файл.css\nБез аргументов: демо в окне. Минус: читать из stdin."
                 );
                 return Ok(());
             }
@@ -84,32 +85,53 @@ fn run() -> Result<(), String> {
             return Err("--css используется с --styles, --layout, --window или --png".into());
         }
     }
-    let source = match path.as_deref() {
-        None if mode == "--css-tokens" => include_str!("css/ua.css").to_owned(),
-        None => include_str!("../demo.html").to_owned(),
+    let mut source = match path.as_deref() {
+        None if mode == "--css-tokens" => Source::inline(include_str!("css/ua.css")),
+        None => Source::demo(),
         Some("-") => {
             let mut s = String::new();
             io::stdin()
+                .take(DOCUMENT_LIMIT as u64 + 1)
                 .read_to_string(&mut s)
                 .map_err(|e| e.to_string())?;
-            s
+            if s.len() > DOCUMENT_LIMIT {
+                return Err("Слишком большой документ".into());
+            }
+            Source::inline(s)
         }
-        Some(p) => fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?,
+        Some(p) if p.contains("://") => Source::address(p)?,
+        Some(p) => Source::file(std::path::Path::new(p))?,
     };
     if mode.is_empty() {
         mode = "--window".into();
     }
-    if matches!(mode.as_str(), "--layout" | "--window" | "--png") {
-        let doc = openbss::parse(&source);
-        let base = path
-            .as_deref()
-            .filter(|p| *p != "-")
-            .and_then(|p| std::path::Path::new(p).canonicalize().ok())
-            .and_then(|p| p.parent().map(|v| v.to_owned()));
-        let page = openbss::paint::Page::new(doc, &extra, base.as_deref());
-        if mode == "--window" {
-            return window::show(page, width as i32, height as i32);
+    if mode == "--window" {
+        return window::show(source, extra, width as i32, height as i32);
+    }
+    let mut loader = Loader::default();
+    if matches!(mode.as_str(), "--dom" | "--tokens" | "--css-tokens") {
+        let text = source.read(&mut loader, &|| false)?;
+        match mode.as_str() {
+            "--css-tokens" => {
+                for t in openbss::css::tokenize(&text) {
+                    println!("{t:?}");
+                }
+            }
+            "--tokens" => {
+                for t in openbss::tokenize(&text) {
+                    println!("{t:?}");
+                }
+            }
+            _ => print!("{}", openbss::parse(&text)),
         }
+        return Ok(());
+    }
+    let loaded = loader.load(source, &|| false)?;
+    for e in &loaded.warnings {
+        eprintln!("OpenBSS: {e}");
+    }
+    let page = openbss::paint::Page::from_loaded(loaded, &extra);
+    if matches!(mode.as_str(), "--layout" | "--png") {
         let tree = page.layout(width, height);
         if let Some(file) = png {
             let surface = page.raster(&tree)?;
@@ -125,8 +147,8 @@ fn run() -> Result<(), String> {
         }
         print!("{}", tree.dump(&page.doc));
     } else if mode == "--styles" {
-        let doc = openbss::parse(&source);
-        let styles = openbss::css::compute(&doc, &extra);
+        let doc = page.doc;
+        let styles = page.styles;
         for (id, depth) in doc.walk(doc.root()) {
             let node = doc.node(id);
             let Some(tag) = node.tag() else { continue };
@@ -161,16 +183,6 @@ fn run() -> Result<(), String> {
                 println!("{indent}  border-{side}: {}", parts.join(" "));
             }
         }
-    } else if mode == "--css-tokens" {
-        for t in openbss::css::tokenize(&source) {
-            println!("{t:?}");
-        }
-    } else if mode == "--tokens" {
-        for t in openbss::tokenize(&source) {
-            println!("{t:?}");
-        }
-    } else {
-        print!("{}", openbss::parse(&source));
     }
     Ok(())
 }

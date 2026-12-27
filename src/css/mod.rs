@@ -86,14 +86,29 @@ fn font_size(style: &ComputedStyle) -> f64 {
 
 /// Compute element styles in tree order. Extra author sheets follow embedded styles.
 pub fn compute(doc: &Document, extra: &[Stylesheet]) -> StyleMap {
-    let embedded: Vec<_> = doc
+    compute_linked(doc, extra, &HashMap::new())
+}
+
+pub(crate) fn compute_linked(
+    doc: &Document,
+    extra: &[Stylesheet],
+    linked: &HashMap<NodeId, Stylesheet>,
+) -> StyleMap {
+    let embedded: HashMap<_, _> = doc
         .by_tag("style")
         .filter(|&id| {
             doc.node(id)
                 .attr("type")
                 .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css"))
         })
-        .map(|id| Stylesheet::parse(&doc.text_content(id)))
+        .map(|id| (id, Stylesheet::parse(&doc.text_content(id))))
+        .collect();
+    let sheets: Vec<_> = std::iter::once(&*UA)
+        .chain(
+            doc.walk(doc.root())
+                .filter_map(|(id, _)| embedded.get(&id).or_else(|| linked.get(&id))),
+        )
+        .chain(extra)
         .collect();
     let mut styles = StyleMap::new();
     let mut root = 16.;
@@ -121,11 +136,7 @@ pub fn compute(doc: &Document, extra: &[Stylesheet]) -> StyleMap {
                 }
             }
         }
-        for (index, sheet) in std::iter::once(&*UA)
-            .chain(&embedded)
-            .chain(extra)
-            .enumerate()
-        {
+        for (index, sheet) in sheets.iter().enumerate() {
             for rule in &sheet.rules {
                 if let Some(weight) = rule
                     .selectors
