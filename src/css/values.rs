@@ -14,6 +14,23 @@ pub(super) const PROPERTIES: &[(&str, &str, bool)] = &[
     ("visibility", "visible", true),
     ("width", "auto", false),
     ("height", "auto", false),
+    ("box-sizing", "content-box", false),
+    ("min-width", "0px", false),
+    ("max-width", "none", false),
+    ("min-height", "0px", false),
+    ("max-height", "none", false),
+    ("border-top-width", "3px", false),
+    ("border-right-width", "3px", false),
+    ("border-bottom-width", "3px", false),
+    ("border-left-width", "3px", false),
+    ("border-top-style", "none", false),
+    ("border-right-style", "none", false),
+    ("border-bottom-style", "none", false),
+    ("border-left-style", "none", false),
+    ("border-top-color", "currentcolor", false),
+    ("border-right-color", "currentcolor", false),
+    ("border-bottom-color", "currentcolor", false),
+    ("border-left-color", "currentcolor", false),
     ("margin-top", "0px", false),
     ("margin-right", "0px", false),
     ("margin-bottom", "0px", false),
@@ -120,6 +137,32 @@ fn normalize(key: &str, s: &str) -> Option<String> {
         return Some(s.into());
     }
     let valid = match key {
+        "box-sizing" => matches!(s, "content-box" | "border-box"),
+        "max-width" | "max-height" if s == "none" => true,
+        k if k.starts_with("border-") && k.ends_with("-color") => return color(s),
+        k if k.starts_with("border-") && k.ends_with("-style") => matches!(
+            s,
+            "none"
+                | "hidden"
+                | "solid"
+                | "dashed"
+                | "dotted"
+                | "double"
+                | "inset"
+                | "outset"
+                | "ridge"
+                | "groove"
+        ),
+        k if k.starts_with("border-") && k.ends_with("-width") => {
+            match s {
+                "thin" => return Some("1px".into()),
+                "medium" => return Some("3px".into()),
+                "thick" => return Some("5px".into()),
+                _ => (),
+            }
+            let (n, u) = length(s)?;
+            n >= 0. && u != "%" && (n == 0. || !u.is_empty())
+        }
         "color" | "background-color" => return color(s),
         "font-weight" => {
             return match s {
@@ -157,9 +200,53 @@ fn normalize(key: &str, s: &str) -> Option<String> {
     valid.then(|| s.to_owned())
 }
 
+fn border(key: &str, value: &str) -> Option<Vec<(&'static str, String)>> {
+    let mut parts = [None, None, None];
+    let kinds = ["border-top-width", "border-top-style", "border-top-color"];
+    if matches!(value, "inherit" | "initial" | "unset") {
+        parts.fill(Some(value.into()));
+    } else {
+        for word in value.split_ascii_whitespace() {
+            if matches!(word, "inherit" | "initial" | "unset") {
+                return None;
+            }
+            let (i, v) = kinds
+                .iter()
+                .enumerate()
+                .find_map(|(i, k)| Some((i, normalize(k, word)?)))?;
+            if parts[i].replace(v).is_some() {
+                return None;
+            }
+        }
+    }
+    let mut out = vec![];
+    for &(k, initial, _) in PROPERTIES {
+        if k.starts_with(key) {
+            let i = if k.ends_with("-width") {
+                0
+            } else if k.ends_with("-style") {
+                1
+            } else {
+                2
+            };
+            out.push((k, parts[i].clone().unwrap_or_else(|| initial.into())));
+        }
+    }
+    Some(out)
+}
+
 pub(super) fn expand(d: &Declaration) -> Vec<(&'static str, String)> {
     let key = d.key.as_str();
-    if matches!(key, "padding" | "margin") {
+    if matches!(
+        key,
+        "border" | "border-left" | "border-right" | "border-top" | "border-bottom"
+    ) {
+        return border(key, &d.value).unwrap_or_default();
+    }
+    if matches!(
+        key,
+        "padding" | "margin" | "border-width" | "border-style" | "border-color"
+    ) {
         let vals: Vec<_> = d.value.split_ascii_whitespace().collect();
         if vals.len() > 1
             && vals
@@ -177,7 +264,10 @@ pub(super) fn expand(d: &Declaration) -> Vec<(&'static str, String)> {
         };
         return PROPERTIES
             .iter()
-            .filter(|(k, ..)| k.starts_with(key))
+            .filter(|(k, ..)| match key.strip_prefix("border") {
+                Some(suffix) => k.starts_with("border-") && k.ends_with(suffix),
+                None => k.starts_with(key),
+            })
             .zip(sides)
             .map(|(&(k, ..), v)| Some((k, normalize(k, v)?)))
             .collect::<Option<Vec<_>>>()

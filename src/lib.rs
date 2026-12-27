@@ -3,6 +3,7 @@
 pub mod css;
 mod dom;
 mod entities;
+pub mod layout;
 mod tokenizer;
 pub use dom::{Document, Kind, Node, NodeId, parse};
 pub use tokenizer::{Attributes, Token, tokenize};

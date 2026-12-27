@@ -63,7 +63,12 @@ impl Cascade {
                 "currentcolor" => &out["color"],
                 v => v,
             };
-            out.insert(key, resolve(key, value, font, root));
+            let resolved = if value == "currentcolor" {
+                out["color"].clone()
+            } else {
+                resolve(key, value, font, root)
+            };
+            out.insert(key, resolved);
             if key == "font-size" {
                 font = font_size(&out);
             }

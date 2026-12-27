@@ -1,0 +1,38 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='1024' height='320' font-family='sans-serif' fill='#192440'>
+<rect width='100%' height='100%' fill='#fbfcff'/>
+<rect x='0.00' y='0.00' width='1024.00' height='288.24' fill='none' stroke='#6266d8' stroke-dasharray='none'/>
+<rect x='8.00' y='8.00' width='1008.00' height='272.24' fill='none' stroke='#6266d8' stroke-dasharray='none'/>
+<rect x='152.00' y='28.00' width='720.00' height='232.24' fill='none' stroke='#6266d8' stroke-dasharray='none'/>
+<rect x='190.00' y='48.00' width='644.00' height='192.24' fill='none' stroke='#d77516' stroke-dasharray='5 4'/>
+<rect x='190.00' y='72.12' width='644.00' height='43.20' fill='none' stroke='#6266d8' stroke-dasharray='none'/>
+<rect x='190.00' y='72.12' width='220.00' height='43.20' fill='none' stroke='#48ad9c' stroke-dasharray='2 3'/>
+<text x='190.00' y='105.96' font-size='36' font-weight='700' textLength='159.00' lengthAdjust='spacingAndGlyphs'>OpenBSS</text>
+<text x='358.00' y='105.96' font-size='36' font-weight='700' textLength='52.00' lengthAdjust='spacingAndGlyphs'>0.3</text>
+<rect x='190.00' y='139.44' width='644.00' height='21.60' fill='none' stroke='#6266d8' stroke-dasharray='none'/>
+<rect x='190.00' y='139.44' width='324.00' height='21.60' fill='none' stroke='#48ad9c' stroke-dasharray='2 3'/>
+<text x='190.00' y='156.36' font-size='18' font-weight='400' textLength='39.00' lengthAdjust='spacingAndGlyphs'>Этот</text>
+<text x='234.00' y='156.36' font-size='18' font-weight='400' textLength='44.00' lengthAdjust='spacingAndGlyphs'>текст</text>
+<text x='283.00' y='156.36' font-size='18' font-weight='700' textLength='93.00' lengthAdjust='spacingAndGlyphs'>наследует</text>
+<text x='381.00' y='156.36' font-size='18' font-weight='700' textLength='81.00' lengthAdjust='spacingAndGlyphs'>зелёный</text>
+<text x='467.00' y='156.36' font-size='18' font-weight='700' textLength='42.00' lengthAdjust='spacingAndGlyphs'>цвет</text>
+<text x='509.00' y='156.36' font-size='18' font-weight='400' textLength='5.00' lengthAdjust='spacingAndGlyphs'>.</text>
+<rect x='190.00' y='179.04' width='644.00' height='43.20' fill='none' stroke='#6266d8' stroke-dasharray='none'/>
+<rect x='190.00' y='179.04' width='602.00' height='21.60' fill='none' stroke='#48ad9c' stroke-dasharray='2 3'/>
+<text x='190.00' y='195.96' font-size='18' font-weight='400' textLength='101.00' lengthAdjust='spacingAndGlyphs'>Уменьшите</text>
+<text x='296.00' y='195.96' font-size='18' font-weight='400' textLength='69.00' lengthAdjust='spacingAndGlyphs'>ширину</text>
+<text x='370.00' y='195.96' font-size='18' font-weight='400' textLength='42.00' lengthAdjust='spacingAndGlyphs'>окна</text>
+<text x='417.00' y='195.96' font-size='18' font-weight='400' textLength='22.00' lengthAdjust='spacingAndGlyphs'>до</text>
+<text x='444.00' y='195.96' font-size='18' font-weight='400' textLength='30.00' lengthAdjust='spacingAndGlyphs'>360</text>
+<text x='479.00' y='195.96' font-size='18' font-weight='400' textLength='82.00' lengthAdjust='spacingAndGlyphs'>пикселей</text>
+<text x='566.00' y='195.96' font-size='18' font-weight='400' textLength='11.00' lengthAdjust='spacingAndGlyphs'>и</text>
+<text x='582.00' y='195.96' font-size='18' font-weight='400' textLength='85.00' lengthAdjust='spacingAndGlyphs'>сравните,</text>
+<text x='672.00' y='195.96' font-size='18' font-weight='400' textLength='29.00' lengthAdjust='spacingAndGlyphs'>как</text>
+<text x='706.00' y='195.96' font-size='18' font-weight='400' textLength='86.00' lengthAdjust='spacingAndGlyphs'>меняются</text>
+<rect x='190.00' y='200.64' width='330.00' height='21.60' fill='none' stroke='#48ad9c' stroke-dasharray='2 3'/>
+<text x='190.00' y='217.56' font-size='18' font-weight='400' textLength='87.00' lengthAdjust='spacingAndGlyphs'>переносы</text>
+<text x='282.00' y='217.56' font-size='18' font-weight='400' textLength='41.00' lengthAdjust='spacingAndGlyphs'>слов</text>
+<text x='328.00' y='217.56' font-size='18' font-weight='400' textLength='11.00' lengthAdjust='spacingAndGlyphs'>и</text>
+<text x='344.00' y='217.56' font-size='18' font-weight='400' textLength='62.00' lengthAdjust='spacingAndGlyphs'>высота</text>
+<text x='411.00' y='217.56' font-size='18' font-weight='400' textLength='47.00' lengthAdjust='spacingAndGlyphs'>этого</text>
+<text x='463.00' y='217.56' font-size='18' font-weight='400' textLength='57.00' lengthAdjust='spacingAndGlyphs'>блока.</text>
+</svg>
