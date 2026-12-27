@@ -1,5 +1,6 @@
-//! OpenBSS: HTML tokenizer and arena-backed document tree.
+//! OpenBSS: HTML, DOM and CSS style computation.
 #![forbid(unsafe_code)]
+pub mod css;
 mod dom;
 mod entities;
 mod tokenizer;

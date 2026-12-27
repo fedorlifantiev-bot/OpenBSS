@@ -1,6 +1,6 @@
-# OpenBSS 0.1.0
+# OpenBSS 0.2.0
 
-Ядро HTML на Rust 2024 для Linux. Библиотека и консольная утилита используют только стандартную библиотеку. `serde_json` нужен для тестового адаптера.
+Ядро HTML, DOM и CSS на Rust 2024 для Linux. Библиотека и консольная утилита используют только стандартную библиотеку. `serde_json` нужен для тестового адаптера.
 
 Из каталога проекта:
 
@@ -8,10 +8,25 @@
 ./openbss                     # встроенный пример → DOM
 ./openbss demo.html           # локальный файл UTF-8 → DOM
 ./openbss --tokens demo.html  # список токенов
+./openbss --styles            # итоговые стили элементов демо
+./openbss --styles demo.html --css custom.css  # добавить свой локальный CSS
+./openbss --css-tokens src/css/ua.css          # токены CSS
 echo '<p>Привет &amp; Rust' | ./openbss -
 ```
 
-Сборка: `cargo build --release --locked`. Новый исполняемый файл находится в `target/release/openbss`. Копия `./openbss` в архиве — готовая сборка версии 0.1.0.
+Сборка: `cargo build --release --locked`. Новый исполняемый файл находится в `target/release/openbss`. Копия `./openbss` в архиве — готовая сборка версии 0.2.0.
+
+## Стили
+
+`css::compute` возвращает таблицу из 20 свойств для каждого элемента. Сначала применяются правила браузера `src/css/ua.css`, затем блоки `<style>` и файлы `--css` по порядку, а также атрибуты `style`. Каскад учитывает `!important`, источник, специфичность и порядок. Поддержаны `inherit`, `initial`, `unset`, `currentColor`.
+
+Селекторы: тег, `*`, `.class`, `#id`, `[attr]`, `[attr=value]`, `:root`, `:first-child`, `:last-child`, комбинации, списки, пробел, `>`, `+`, `~`. Значения: HEX, RGB/RGBA и часть имён цветов, единицы px, em, rem, %, pt, pc, in, cm, mm. Проценты, зависящие от контейнера, сохраняются до расчёта геометрии. Для `margin` и `padding` порядок сторон: верх, право, низ, лево.
+
+```rust
+let doc = openbss::parse("<style>p {color: #abc}</style><p id='msg'>Привет</p>");
+let styles = openbss::css::compute(&doc, &[]);
+assert_eq!(styles[&doc.get_element_by_id("msg").unwrap()]["color"], "#aabbcc");
+```
 
 ```rust
 let doc = openbss::parse("<p id='msg'>Привет, <b>мир</b>!");
@@ -25,10 +40,11 @@ assert_eq!(doc.text_content(msg), "Привет, мир!");
 
 ```sh
 cargo test
+cargo test --test css -- --ignored  # локальные WPT: цвет в specificity-001..004 и 007
 cargo clippy --all-targets -- -D warnings
 cargo run --example html5lib -- ../LuchEngine/resources/html5lib-tests/tokenizer
 ```
 
 Последняя команда выводит статистику, `DETAIL=1` включает подробности несовпадений. Используется внешний набор https://github.com/html5lib/html5lib-tests. При сборке 0.1.0 совпали 6649 из 6649 проверенных выходных последовательностей токенов. Пропущен 171 случай с initialStates или doubleEscaped. Адаптер читает массивы tests, не проверяет позиции и коды ошибок, XML-режим или построение DOM.
 
-Ограничения: упрощённое восстановление HTML, глубина стека элементов до 512, без специальных алгоритмов таблиц, SVG, MathML и полной обработки script. Весь вход и дерево хранятся в памяти. CSS, отрисовки, загрузки URL и исполнения JavaScript в этой версии нет.
+Ограничения: упрощённое восстановление HTML, глубина стека элементов до 512, без специальных алгоритмов таблиц, SVG, MathML и полной обработки script. Весь вход и дерево хранятся в памяти. CSS реализован частично: нет переменных, `calc()`, медиазапросов и автоматической загрузки `<link>`. Расчёта геометрии, отрисовки, загрузки URL и исполнения JavaScript пока нет.

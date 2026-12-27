@@ -1,0 +1,15 @@
+html, body, main, article, section, nav, aside, header, footer, div, p, pre, blockquote, ul, ol, h1, h2, h3, h4, h5, h6, form, figure, hr { display: block }
+head, title, meta, link, script, style, template, [hidden] { display: none }
+body { margin: 8px }
+p, ul, ol, blockquote { margin: 1em 0 }
+ul, ol { padding-left: 40px }
+li { display: list-item }
+h1, h2, h3, h4, h5, h6, strong, b { font-weight: bold }
+h1 { font-size: 2em; margin: .67em 0 }
+h2 { font-size: 1.5em; margin: .83em 0 }
+h3 { font-size: 1.17em; margin: 1em 0 }
+h5 { font-size: .83em }
+h6 { font-size: .67em }
+em, i { font-style: italic }
+code, pre { font-family: monospace }
+a[href] { color: #0000ee }

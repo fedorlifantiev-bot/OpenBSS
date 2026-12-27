@@ -1,0 +1,181 @@
+use super::selectors::Selector;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Token {
+    Word(String),
+    Quoted(String),
+    Symbol(char),
+    Space,
+}
+use Token::*;
+
+pub fn tokenize(input: &str) -> Vec<Token> {
+    let mut chars = input.chars().peekable();
+    let mut out = vec![];
+    while let Some(c) = chars.next() {
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii();
+        match c {
+            '/' if chars.next_if_eq(&'*').is_some() => {
+                while let Some(ch) = chars.next() {
+                    if ch == '*' && chars.next_if_eq(&'/').is_some() {
+                        break;
+                    }
+                }
+            }
+            '\'' | '"' => {
+                let mut s = String::new();
+                while let Some(ch) = chars.next() {
+                    if ch == c {
+                        break;
+                    }
+                    if ch == '\\' {
+                        if let Some(escaped) = chars.next() {
+                            s.push(escaped);
+                        }
+                    } else {
+                        s.push(ch);
+                    }
+                }
+                out.push(Quoted(s));
+            }
+            c if c.is_ascii_whitespace() => {
+                if out.last() != Some(&Space) {
+                    out.push(Space);
+                }
+            }
+            c if word(c) => {
+                let mut s = c.to_string();
+                while let Some(ch) = chars.next_if(|&ch| word(ch)) {
+                    s.push(ch);
+                }
+                out.push(Word(s));
+            }
+            _ => out.push(Symbol(c)),
+        }
+    }
+    out
+}
+
+pub(super) fn trim(mut t: &[Token]) -> &[Token] {
+    while let [Space, rest @ ..] = t {
+        t = rest;
+    }
+    while let [rest @ .., Space] = t {
+        t = rest;
+    }
+    t
+}
+
+fn boundary(t: &[Token], delims: &str) -> usize {
+    let mut depth = 0usize;
+    for (i, token) in t.iter().enumerate() {
+        if let Symbol(c) = token {
+            if depth == 0 && delims.contains(*c) {
+                return i;
+            }
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                _ => (),
+            }
+        }
+    }
+    t.len()
+}
+
+#[derive(Debug)]
+pub(super) struct Declaration {
+    pub key: String,
+    pub value: String,
+    pub important: bool,
+}
+
+pub(super) fn declarations(mut input: &[Token]) -> Vec<Declaration> {
+    let mut out = vec![];
+    while !input.is_empty() {
+        let end = boundary(input, ";");
+        let part = trim(&input[..end]);
+        input = input.get(end + 1..).unwrap_or_default();
+        let Some(colon) = part.iter().position(|v| *v == Symbol(':')) else {
+            continue;
+        };
+        let [Word(key)] = trim(&part[..colon]) else {
+            continue;
+        };
+        let mut values = trim(&part[colon + 1..]);
+        let mut important = false;
+        if let [prefix @ .., Word(s)] = values
+            && s.eq_ignore_ascii_case("important")
+            && let [rest @ .., Symbol('!')] = trim(prefix)
+        {
+            values = trim(rest);
+            important = true;
+        }
+        let mut value = String::new();
+        for v in values {
+            match v {
+                Word(s) => value.push_str(&s.to_ascii_lowercase()),
+                Space => value.push(' '),
+                Symbol(c) => value.push(*c),
+                Quoted(s) => value.push_str(&format!("{s:?}")),
+            }
+        }
+        if !value.is_empty() {
+            out.push(Declaration {
+                key: key.to_ascii_lowercase(),
+                value,
+                important,
+            });
+        }
+    }
+    out
+}
+
+#[derive(Debug)]
+pub(super) struct Rule {
+    pub selectors: Vec<Selector>,
+    pub declarations: Vec<Declaration>,
+}
+
+#[derive(Debug, Default)]
+pub struct Stylesheet {
+    pub(super) rules: Vec<Rule>,
+}
+impl Stylesheet {
+    pub fn parse(css: &str) -> Self {
+        let tokens = tokenize(css);
+        let mut t = trim(&tokens);
+        let mut rules = vec![];
+        while !t.is_empty() {
+            let i = boundary(t, "{;");
+            let Some(delim) = t.get(i) else { break };
+            let prelude = trim(&t[..i]);
+            t = &t[i + 1..];
+            if *delim == Symbol(';') {
+                t = trim(t);
+                continue;
+            }
+            let end = boundary(t, "}");
+            let body = &t[..end];
+            t = trim(t.get(end + 1..).unwrap_or_default());
+            if prelude.first() == Some(&Symbol('@')) {
+                continue;
+            }
+            let Some(selectors) = prelude
+                .split(|v| *v == Symbol(','))
+                .map(Selector::parse)
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            rules.push(Rule {
+                selectors,
+                declarations: declarations(body),
+            });
+        }
+        Self { rules }
+    }
+    pub fn rule_count(&self) -> usize {
+        self.rules.len()
+    }
+}
