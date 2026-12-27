@@ -18,6 +18,9 @@ pub struct Page {
     pub base: url::Url,
     sizes: ImageSizes,
     images: HashMap<NodeId, Pixbuf>,
+    resources: HashMap<String, Pixbuf>,
+    extra: Vec<Stylesheet>,
+    sheets: HashMap<NodeId, Stylesheet>,
 }
 
 fn decode(data: &[u8]) -> Option<Pixbuf> {
@@ -53,24 +56,27 @@ impl Page {
             images: bytes,
             ..
         } = loaded;
-        let styles = css::compute_linked(&doc, extra, &sheets);
+        let styles = css::compute_linked(&doc, extra, &sheets, (1024., 768.));
         let mut images = HashMap::new();
         let mut sizes = ImageSizes::new();
-        let mut cache = HashMap::new();
+        let mut resources = HashMap::new();
         let mut remaining = 48_000_000i64;
+        for (src, buf) in bytes {
+            if remaining <= 0 {
+                break;
+            }
+            if let Some(p) = decode(&buf) {
+                remaining -= i64::from(p.width()) * i64::from(p.height());
+                if remaining >= 0 {
+                    resources.insert(src, p);
+                }
+            }
+        }
         for id in doc.by_tag("img") {
             let Some(src) = doc.node(id).attr("src") else {
                 continue;
             };
-            let picture = cache.entry(src.to_owned()).or_insert_with(|| {
-                if remaining <= 0 {
-                    return None;
-                }
-                let p = decode(bytes.get(src)?)?;
-                remaining -= i64::from(p.width()) * i64::from(p.height());
-                (remaining >= 0).then_some(p)
-            });
-            if let Some(p) = picture {
+            if let Some(p) = resources.get(src) {
                 sizes.insert(id, (p.width() as f64, p.height() as f64));
                 images.insert(id, p.clone());
             }
@@ -81,12 +87,28 @@ impl Page {
             styles,
             images,
             sizes,
+            resources,
+            sheets,
+            extra: extra.to_vec(),
         }
+    }
+    /// Recompute the cascade (including media queries) and geometry as one snapshot.
+    pub fn reflow(&mut self, width: f64, height: f64) -> LayoutBox {
+        self.styles = css::compute_linked(&self.doc, &self.extra, &self.sheets, (width, height));
+        self.layout(width, height)
     }
     pub fn layout(&self, width: f64, height: f64) -> LayoutBox {
         layout::with_images(&self.doc, &self.styles, width, height, &self.sizes)
     }
     pub fn draw(&self, tree: &LayoutBox, cr: &Context) -> Result<(), cairo::Error> {
+        self.draw_scrolled(tree, cr, 0.)
+    }
+    pub fn draw_scrolled(
+        &self,
+        tree: &LayoutBox,
+        cr: &Context,
+        scroll: f64,
+    ) -> Result<(), cairo::Error> {
         cr.set_source_rgb(1., 1., 1.);
         cr.paint()?;
         let background = ["html", "body"]
@@ -102,21 +124,24 @@ impl Page {
         }
         let measure = Measure::new();
         let (_, top, _, bottom) = cr.clip_extents()?;
-        let mut stack = vec![tree];
-        while let Some(b) = stack.pop() {
-            stack.extend(b.children.iter().rev());
-            if matches!(b.kind, BoxKind::Viewport | BoxKind::Line) {
-                continue;
-            }
+        for (b, dy, clip) in tree.fragments(scroll) {
             let s = &self.styles[&b.node];
             let r = b.border_box();
-            if s["visibility"] != "visible" || r.bottom() < top || r.y > bottom {
+            if s["visibility"] != "visible"
+                || r.bottom() + dy < top
+                || r.y + dy > bottom
+                || r.width <= 0.
+                || r.height <= 0.
+            {
                 continue;
             }
+            cr.save()?;
+            if let Some(c) = clip {
+                cr.rectangle(c.x, c.y, c.width, c.height);
+                cr.clip();
+            }
+            cr.translate(0., dy);
             if let BoxKind::Text(word) = &b.kind {
-                if r.width == 0. {
-                    continue;
-                }
                 if s["display"] == "inline" {
                     ink(cr, &s["background-color"]);
                     cr.rectangle(r.x, r.y, r.width, r.height);
@@ -127,18 +152,20 @@ impl Page {
                 ink(cr, &s["color"]);
                 cr.move_to(r.x, r.y + (r.height - h) / 2.);
                 pangocairo::functions::show_layout(cr, layout);
-                continue;
-            }
-            if r.width <= 0. || r.height <= 0. {
+                cr.restore()?;
                 continue;
             }
             let radius = radius(r, &s["border-radius"]);
-            cr.save()?;
             rounded(cr, r, radius);
             cr.clip();
             if Some(b.node) != background {
                 ink(cr, &s["background-color"]);
                 cr.paint()?;
+            }
+            if let Some(img) =
+                css::background_src(&s["background-image"]).and_then(|key| self.resources.get(key))
+            {
+                paint_background(cr, img, r, s)?;
             }
             borders(cr, b, s, radius)?;
             if let Some(img) = self.images.get(&b.node) {
@@ -171,15 +198,98 @@ impl Page {
 }
 
 impl LayoutBox {
+    pub(crate) fn fragments(
+        &self,
+        scroll: f64,
+    ) -> impl Iterator<Item = (&Self, f64, Option<Rect>)> {
+        let mut stack = vec![(self, -scroll, None::<Rect>)];
+        std::iter::from_fn(move || {
+            loop {
+                let (b, mut dy, mut clip) = stack.pop()?;
+                if b.fixed {
+                    dy = 0.;
+                    clip = None;
+                }
+                let children_clip = if b.clips {
+                    let mut r = b.content.expand(b.padding);
+                    r.y += dy;
+                    if let Some(c) = clip {
+                        let x = c.x.max(r.x);
+                        let y = c.y.max(r.y);
+                        r = Rect {
+                            x,
+                            y,
+                            width: ((c.x + c.width).min(r.x + r.width) - x).max(0.),
+                            height: (c.bottom().min(r.bottom()) - y).max(0.),
+                        };
+                    }
+                    Some(r)
+                } else {
+                    clip
+                };
+                stack.extend(
+                    b.children
+                        .iter()
+                        .rev()
+                        .map(|child| (child, dy, children_clip)),
+                );
+                if !matches!(b.kind, BoxKind::Viewport | BoxKind::Line) {
+                    return Some((b, dy, clip));
+                }
+            }
+        })
+    }
     pub fn scroll_height(&self) -> f64 {
         let mut stack = vec![self];
         let mut height = 0f64;
         while let Some(b) = stack.pop() {
+            if b.fixed {
+                continue;
+            }
             height = height.max(b.border_box().bottom());
-            stack.extend(&b.children);
+            if !b.clips {
+                stack.extend(&b.children);
+            }
         }
         height
     }
+}
+
+fn paint_background(
+    cr: &Context,
+    img: &Pixbuf,
+    r: Rect,
+    s: &ComputedStyle,
+) -> Result<(), cairo::Error> {
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    let scale = match s["background-size"].as_str() {
+        "cover" => (r.width / w).max(r.height / h),
+        "contain" => (r.width / w).min(r.height / h),
+        _ => 1.,
+    };
+    let (dx, dy) = match s["background-position"].as_str() {
+        "center" | "center center" => (0.5, 0.5),
+        "right" => (1., 0.5),
+        "bottom" => (0.5, 1.),
+        "top" => (0.5, 0.),
+        _ => (0., 0.),
+    };
+    let x = r.x + (r.width - w * scale) * dx;
+    let y = r.y + (r.height - h * scale) * dy;
+    cr.save()?;
+    match s["background-repeat"].as_str() {
+        "repeat-x" => cr.rectangle(r.x, y, r.width, h * scale),
+        "repeat-y" => cr.rectangle(x, r.y, w * scale, r.height),
+        "no-repeat" => cr.rectangle(x, y, w * scale, h * scale),
+        _ => cr.rectangle(r.x, r.y, r.width, r.height),
+    }
+    cr.clip();
+    cr.translate(x, y);
+    cr.scale(scale, scale);
+    cr.set_source_pixbuf(img, 0., 0.);
+    cr.source().set_extend(cairo::Extend::Repeat);
+    cr.paint()?;
+    cr.restore()
 }
 
 fn ink(cr: &Context, color: &str) {

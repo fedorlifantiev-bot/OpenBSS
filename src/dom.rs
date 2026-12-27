@@ -82,6 +82,53 @@ impl Document {
             })
             .collect()
     }
+    pub(crate) fn control_text(&self, id: NodeId) -> Option<String> {
+        let node = self.node(id);
+        let value = node.attr("value").unwrap_or("");
+        let checked = node.attr("checked").is_some();
+        Some(match node.tag()? {
+            "input" => match node.attr("type").unwrap_or("text") {
+                "checkbox" => {
+                    if checked {
+                        "✓".into()
+                    } else {
+                        String::new()
+                    }
+                }
+                "radio" => {
+                    if checked {
+                        "●".into()
+                    } else {
+                        String::new()
+                    }
+                }
+                "submit" if value.is_empty() => "Отправить".into(),
+                _ if value.is_empty() => node.attr("placeholder").unwrap_or("").into(),
+                "password" => "•".repeat(value.chars().count()),
+                _ => value.into(),
+            },
+            "select" => self
+                .selected(id)
+                .map(|o| format!("{} ▾", self.text_content(o)))
+                .unwrap_or_default(),
+            "textarea" => node
+                .attr("value")
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.text_content(id)),
+            _ => return None,
+        })
+    }
+    pub(crate) fn selected(&self, id: NodeId) -> Option<NodeId> {
+        self.walk(id)
+            .map(|(i, _)| i)
+            .filter(|&i| self.node(i).tag() == Some("option"))
+            .max_by_key(|&i| {
+                (
+                    self.node(i).attr("selected").is_some(),
+                    std::cmp::Reverse(i.0),
+                )
+            })
+    }
     fn append(&mut self, parent: NodeId, kind: Kind) -> NodeId {
         let id = NodeId(self.nodes.len());
         self.nodes.push(Node {
@@ -250,6 +297,19 @@ pub fn parse(input: &str) -> Document {
                 }
                 if name == "li" {
                     close(&doc, &mut stack, "li");
+                }
+                if matches!(name.as_str(), "td" | "th" | "tr" | "option") {
+                    for i in (1..stack.len()).rev() {
+                        let tag = doc.node(stack[i]).tag().unwrap_or("");
+                        if matches!(tag, "table" | "select") {
+                            break;
+                        }
+                        if tag == name || matches!((name.as_str(), tag), ("td" | "th", "td" | "th"))
+                        {
+                            stack.truncate(i);
+                            break;
+                        }
+                    }
                 }
                 let push = !void(&name) && stack.len() < 512;
                 let id = doc.append(*stack.last().unwrap(), Kind::Element { name, attrs });

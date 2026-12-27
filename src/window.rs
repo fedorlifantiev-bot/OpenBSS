@@ -105,7 +105,7 @@ impl Browser {
         let Some((page, tree)) = current.as_mut() else {
             return;
         };
-        *tree = page.layout(w as f64, h as f64);
+        *tree = page.reflow(w as f64, h as f64);
         let upper = tree.scroll_height();
         self.scroll.configure(
             self.scroll.value().min(upper - h as f64),
@@ -262,8 +262,8 @@ fn viewer(
                         if let Some(e) = data.warnings.first() {
                             status.set_text(e);
                         }
-                        let page = Page::from_loaded(data, &extra);
-                        let tree = page.layout(canvas.width() as f64, canvas.height() as f64);
+                        let mut page = Page::from_loaded(data, &extra);
+                        let tree = page.reflow(canvas.width() as f64, canvas.height() as f64);
                         let h = canvas.height() as f64;
                         b.scroll
                             .configure(0., 0., tree.scroll_height(), 48., h * 0.9, h);
@@ -284,11 +284,10 @@ fn viewer(
         let b = browser.clone();
         canvas.connect_resize(move |area, w, h| b.resize(area, w, h));
         canvas.set_draw_func(move |_, cr, _, _| {
-            if let Some((page, tree)) = browser.current.borrow().as_ref() {
-                cr.translate(0., -browser.scroll.value());
-                if let Err(e) = page.draw(tree, cr) {
-                    eprintln!("OpenBSS: {e}");
-                }
+            if let Some((page, tree)) = browser.current.borrow().as_ref()
+                && let Err(e) = page.draw_scrolled(tree, cr, browser.scroll.value())
+            {
+                eprintln!("OpenBSS: {e}");
             }
         });
     }

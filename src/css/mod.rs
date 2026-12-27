@@ -86,16 +86,109 @@ fn font_size(style: &ComputedStyle) -> f64 {
 
 /// Compute element styles in tree order. Extra author sheets follow embedded styles.
 pub fn compute(doc: &Document, extra: &[Stylesheet]) -> StyleMap {
-    compute_linked(doc, extra, &HashMap::new())
+    compute_at(doc, extra, 1024., 768.)
+}
+
+pub fn compute_at(doc: &Document, extra: &[Stylesheet], width: f64, height: f64) -> StyleMap {
+    compute_linked(doc, extra, &HashMap::new(), (width, height))
+}
+
+fn media_matches(query: &str, (width, height): (f64, f64)) -> bool {
+    query.to_ascii_lowercase().split(',').any(|q| {
+        let q = q.trim();
+        let (invert, q) = q
+            .strip_prefix("not ")
+            .map_or((false, q), |rest| (true, rest));
+        let q = q.strip_prefix("only ").unwrap_or(q);
+        let matches = q
+            .replace("and(", "and (")
+            .replace(")and", ") and")
+            .split(" and ")
+            .all(|part| {
+                let part = part.trim();
+                if matches!(part, "all" | "screen" | "") {
+                    return true;
+                }
+                let Some((name, value)) = part
+                    .strip_prefix('(')
+                    .and_then(|s| s.strip_suffix(')'))
+                    .and_then(|s| s.split_once(':'))
+                else {
+                    return false;
+                };
+                let name = name.trim();
+                let value = value.trim();
+                if name == "orientation" {
+                    return value
+                        == if width > height {
+                            "landscape"
+                        } else {
+                            "portrait"
+                        };
+                }
+                let actual = match name.trim_start_matches("min-").trim_start_matches("max-") {
+                    "width" => width,
+                    "height" => height,
+                    _ => return false,
+                };
+                let Some(target) = resolve("width", value, 16., 16.)
+                    .strip_suffix("px")
+                    .and_then(|v| v.parse::<f64>().ok())
+                else {
+                    return false;
+                };
+                if name.starts_with("max-") {
+                    actual <= target
+                } else if name.starts_with("min-") {
+                    actual >= target
+                } else {
+                    actual == target
+                }
+            });
+        matches != invert
+    })
+}
+
+pub(crate) fn background_src(value: &str) -> Option<&str> {
+    values::image_url(value)
+}
+
+impl Stylesheet {
+    pub(crate) fn backgrounds(&mut self, base: &url::Url) -> Vec<String> {
+        let mut images = vec![];
+        for d in self.rules.iter_mut().flat_map(|r| &mut r.declarations) {
+            if matches!(d.key.as_str(), "background" | "background-image")
+                && let Some(src) = background_src(&d.value)
+            {
+                let absolute = base
+                    .join(src)
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|_| src.into());
+                d.value = d.value.replacen(src, &absolute, 1);
+                images.push(absolute);
+            }
+        }
+        images
+    }
+}
+
+pub(crate) fn inline_backgrounds(style: &str) -> Vec<String> {
+    declarations(&tokenize(style))
+        .iter()
+        .filter(|d| matches!(d.key.as_str(), "background-image" | "background"))
+        .filter_map(|d| background_src(&d.value).map(String::from))
+        .collect()
 }
 
 pub(crate) fn compute_linked(
     doc: &Document,
     extra: &[Stylesheet],
     linked: &HashMap<NodeId, Stylesheet>,
+    viewport: (f64, f64),
 ) -> StyleMap {
     let embedded: HashMap<_, _> = doc
         .by_tag("style")
+        .filter(|id| !linked.contains_key(id))
         .filter(|&id| {
             doc.node(id)
                 .attr("type")
@@ -104,11 +197,25 @@ pub(crate) fn compute_linked(
         .map(|id| (id, Stylesheet::parse(&doc.text_content(id))))
         .collect();
     let sheets: Vec<_> = std::iter::once(&*UA)
-        .chain(
-            doc.walk(doc.root())
-                .filter_map(|(id, _)| embedded.get(&id).or_else(|| linked.get(&id))),
-        )
+        .chain(doc.walk(doc.root()).filter_map(|(id, _)| {
+            let sheet = embedded.get(&id).or_else(|| linked.get(&id))?;
+            doc.node(id)
+                .attr("media")
+                .is_none_or(|m| media_matches(m, viewport))
+                .then_some(sheet)
+        }))
         .chain(extra)
+        .collect();
+    let rules: Vec<_> = sheets
+        .iter()
+        .enumerate()
+        .flat_map(|(i, sheet)| {
+            sheet
+                .rules
+                .iter()
+                .filter(|r| r.media.iter().all(|q| media_matches(q, viewport)))
+                .map(move |r| (i, r))
+        })
         .collect();
     let mut styles = StyleMap::new();
     let mut root = 16.;
@@ -136,17 +243,15 @@ pub(crate) fn compute_linked(
                 }
             }
         }
-        for (index, sheet) in sheets.iter().enumerate() {
-            for rule in &sheet.rules {
-                if let Some(weight) = rule
-                    .selectors
-                    .iter()
-                    .filter(|s| s.matches(doc, id))
-                    .map(|s| s.specificity)
-                    .max()
-                {
-                    cascade.apply(&rule.declarations, index != 0, false, weight);
-                }
+        for &(index, rule) in &rules {
+            if let Some(weight) = rule
+                .selectors
+                .iter()
+                .filter(|s| s.matches(doc, id))
+                .map(|s| s.specificity)
+                .max()
+            {
+                cascade.apply(&rule.declarations, index != 0, false, weight);
             }
         }
         if let Some(inline) = node.attr("style") {

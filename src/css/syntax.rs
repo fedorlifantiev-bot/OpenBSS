@@ -83,7 +83,7 @@ fn boundary(t: &[Token], delims: &str) -> usize {
     t.len()
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Declaration {
     pub key: String,
     pub value: String,
@@ -112,11 +112,21 @@ pub(super) fn declarations(mut input: &[Token]) -> Vec<Declaration> {
             important = true;
         }
         let mut value = String::new();
+        let mut url = false;
         for v in values {
             match v {
-                Word(s) => value.push_str(&s.to_ascii_lowercase()),
+                Word(s) if url => value.push_str(s),
+                Word(s) => {
+                    url = s.eq_ignore_ascii_case("url");
+                    value.push_str(&s.to_ascii_lowercase());
+                }
                 Space => value.push(' '),
-                Symbol(c) => value.push(*c),
+                Symbol(c) => {
+                    if *c == ')' {
+                        url = false;
+                    }
+                    value.push(*c);
+                }
                 Quoted(s) => value.push_str(&format!("{s:?}")),
             }
         }
@@ -131,21 +141,25 @@ pub(super) fn declarations(mut input: &[Token]) -> Vec<Declaration> {
     out
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Rule {
     pub selectors: Vec<Selector>,
     pub declarations: Vec<Declaration>,
+    pub media: Vec<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Stylesheet {
     pub(super) rules: Vec<Rule>,
 }
 impl Stylesheet {
     pub fn parse(css: &str) -> Self {
-        let tokens = tokenize(css);
-        let mut t = trim(&tokens);
-        let mut rules = vec![];
+        let mut sheet = Self::default();
+        sheet.parse_rules(&tokenize(css), &mut Vec::new());
+        sheet
+    }
+    fn parse_rules(&mut self, tokens: &[Token], media: &mut Vec<String>) {
+        let mut t = trim(tokens);
         while !t.is_empty() {
             let i = boundary(t, "{;");
             let Some(delim) = t.get(i) else { break };
@@ -159,6 +173,23 @@ impl Stylesheet {
             let body = &t[..end];
             t = trim(t.get(end + 1..).unwrap_or_default());
             if prelude.first() == Some(&Symbol('@')) {
+                if let [_, Word(name), query @ ..] = prelude
+                    && name.eq_ignore_ascii_case("media")
+                    && media.len() < 8
+                {
+                    let mut text = String::new();
+                    for token in query {
+                        match token {
+                            Word(w) => text.push_str(w),
+                            Symbol(ch) => text.push(*ch),
+                            Space => text.push(' '),
+                            Quoted(_) => text.push('?'),
+                        }
+                    }
+                    media.push(text);
+                    self.parse_rules(body, media);
+                    media.pop();
+                }
                 continue;
             }
             let Some(selectors) = prelude
@@ -168,12 +199,12 @@ impl Stylesheet {
             else {
                 continue;
             };
-            rules.push(Rule {
+            self.rules.push(Rule {
                 selectors,
                 declarations: declarations(body),
+                media: media.clone(),
             });
         }
-        Self { rules }
     }
     pub fn rule_count(&self) -> usize {
         self.rules.len()

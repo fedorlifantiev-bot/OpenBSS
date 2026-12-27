@@ -5,7 +5,7 @@ use super::syntax::{
 use crate::{Document, NodeId};
 use std::collections::HashSet;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Test {
     Tag(String),
     Id(String),
@@ -14,7 +14,7 @@ enum Test {
     Pseudo(String),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Selector {
     parts: Vec<(char, Vec<Test>)>,
     pub specificity: [usize; 3],

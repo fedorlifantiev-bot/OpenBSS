@@ -1,4 +1,5 @@
 //! Normal flow layout. Coordinates are absolute CSS pixels, relative to the viewport origin.
+mod advanced;
 mod geometry;
 mod text;
 mod wireframe;
@@ -34,6 +35,8 @@ pub struct LayoutBox {
     pub border: Edges,
     pub padding: Edges,
     pub children: Vec<LayoutBox>,
+    pub fixed: bool,
+    pub clips: bool,
 }
 impl LayoutBox {
     fn new(kind: BoxKind, node: NodeId, content: Rect) -> Self {
@@ -45,6 +48,8 @@ impl LayoutBox {
             border: Edges::default(),
             padding: Edges::default(),
             children: vec![],
+            fixed: false,
+            clips: false,
         }
     }
     pub fn border_box(&self) -> Rect {
@@ -108,6 +113,21 @@ struct Engine<'a> {
     images: &'a ImageSizes,
 }
 
+#[derive(Default, Clone, Copy)]
+struct Sizing {
+    inline: bool,
+    width: Option<f64>,
+    height: Option<f64>,
+}
+impl Sizing {
+    fn inline() -> Self {
+        Self {
+            inline: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// Reuse a computed style map when the viewport changes.
 pub fn compute(doc: &Document, styles: &StyleMap, width: f64, height: f64) -> LayoutBox {
     with_images(doc, styles, width, height, &ImageSizes::new())
@@ -138,14 +158,24 @@ pub fn with_images(
     if let Some(html) = doc.by_tag("html").next()
         && styles[&html]["display"] != "none"
     {
-        root.children
-            .push(engine.block(html, root.content, Some(root.content.height), 0., false));
+        let mut page = engine.block(
+            html,
+            root.content,
+            Some(root.content.height),
+            0.,
+            Sizing::default(),
+        );
+        engine.position(&mut page, root.content, root.content);
+        root.children.push(page);
     }
     root
 }
 
 fn collapse(a: f64, b: f64) -> f64 {
     a.max(b).max(0.) + a.min(b).min(0.)
+}
+fn out_of_flow(s: &ComputedStyle) -> bool {
+    matches!(s["position"].as_str(), "absolute" | "fixed")
 }
 
 impl Engine<'_> {
@@ -155,8 +185,9 @@ impl Engine<'_> {
         parent: Rect,
         base_height: Option<f64>,
         previous: f64,
-        inline: bool,
+        sizing: Sizing,
     ) -> LayoutBox {
+        let inline = sizing.inline;
         let s = &self.styles[&id];
         let mut margin = Edges::read(s, "margin", parent.width);
         let padding = Edges::read(s, "padding", parent.width);
@@ -180,7 +211,10 @@ impl Engine<'_> {
         } else {
             available
         };
-        let width = axis.used(auto);
+        let width = sizing
+            .width
+            .map(|v| axis.constrain(v - edges - margin.horizontal()))
+            .unwrap_or_else(|| axis.used(auto));
         if !inline {
             let free = (available - width).max(0.);
             match (s["margin-left"] == "auto", s["margin-right"] == "auto") {
@@ -193,14 +227,26 @@ impl Engine<'_> {
                 _ => (),
             }
         }
-        let definite = vertical.specified.map(|_| vertical.used(0.));
+        let definite = sizing
+            .height
+            .map(|v| {
+                vertical.constrain(v - padding.vertical() - border.vertical() - margin.vertical())
+            })
+            .or_else(|| vertical.specified.map(|_| vertical.used(0.)));
         let x = parent.x + margin.left + border.left + padding.left;
         let y = parent.y + collapse(previous, margin.top) + border.top + padding.top;
         let mut flow = Flow::new(id, s, x, y, width, definite);
-        self.children(id, &mut flow);
+        if let Some(text) = self.doc.control_text(id) {
+            self.words(id, &text, &mut flow);
+        } else if matches!(s["display"].as_str(), "flex" | "inline-flex" | "table-row") {
+            self.flex(id, &mut flow);
+        } else {
+            self.children(id, &mut flow);
+        }
         flow.flush(false);
-        let height =
-            vertical.used(image.map_or(flow.y + flow.pending_margin - y, |&(w, h)| width * h / w));
+        let height = definite.unwrap_or_else(|| {
+            vertical.used(image.map_or(flow.y + flow.pending_margin - y, |&(w, h)| width * h / w))
+        });
         LayoutBox {
             kind: if image.is_some() {
                 BoxKind::Image
@@ -220,6 +266,8 @@ impl Engine<'_> {
                 height,
             },
             children: flow.boxes,
+            clips: s["overflow"] != "visible",
+            fixed: false,
         }
     }
 
@@ -232,6 +280,7 @@ impl Engine<'_> {
                     let style = &self.styles[&child];
                     match style["display"].as_str() {
                         "none" => (),
+                        _ if out_of_flow(style) => flow.placeholder(child),
                         _ if name == "br" => flow.flush(true),
                         _ if name == "img" && !self.images.contains_key(&child) => {
                             if let Some(alt) = node.attr("alt") {
@@ -247,17 +296,18 @@ impl Engine<'_> {
                                 },
                                 flow.definite,
                                 0.,
-                                true,
+                                Sizing::inline(),
                             );
                             flow.add(b, true);
                         }
-                        "inline" | "contents" => self.children(child, flow),
-                        "inline-block" => {
+                        "inline" if style["position"] == "static" => self.children(child, flow),
+                        "contents" => self.children(child, flow),
+                        "inline-block" | "inline-flex" | "inline" => {
                             let r = Rect {
                                 width: flow.width,
                                 ..Rect::default()
                             };
-                            let b = self.block(child, r, flow.definite, 0., true);
+                            let b = self.block(child, r, flow.definite, 0., Sizing::inline());
                             flow.add(b, true);
                         }
                         _ => {
@@ -268,7 +318,13 @@ impl Engine<'_> {
                                 width: flow.width,
                                 height: 0.,
                             };
-                            let b = self.block(child, r, flow.definite, flow.pending_margin, false);
+                            let b = self.block(
+                                child,
+                                r,
+                                flow.definite,
+                                flow.pending_margin,
+                                Sizing::default(),
+                            );
                             flow.y = b.border_box().bottom();
                             flow.pending_margin = b.margin.bottom;
                             flow.boxes.push(b);
@@ -318,6 +374,17 @@ struct Flow {
     align: f64,
 }
 impl Flow {
+    fn placeholder(&mut self, id: NodeId) {
+        self.boxes.push(LayoutBox::new(
+            BoxKind::Block,
+            id,
+            Rect {
+                x: self.x + self.used,
+                y: self.y,
+                ..Rect::default()
+            },
+        ));
+    }
     fn new(
         id: NodeId,
         s: &ComputedStyle,

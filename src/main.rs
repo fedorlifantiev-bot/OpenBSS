@@ -130,9 +130,9 @@ fn run() -> Result<(), String> {
     for e in &loaded.warnings {
         eprintln!("OpenBSS: {e}");
     }
-    let page = openbss::paint::Page::from_loaded(loaded, &extra);
+    let mut page = openbss::paint::Page::from_loaded(loaded, &extra);
     if matches!(mode.as_str(), "--layout" | "--png") {
-        let tree = page.layout(width, height);
+        let tree = page.reflow(width, height);
         if let Some(file) = png {
             let surface = page.raster(&tree)?;
             let mut output = fs::File::create(&file).map_err(|e| format!("{file}: {e}"))?;
@@ -167,6 +167,13 @@ fn run() -> Result<(), String> {
                 ["min-width", "max-width", "min-height", "max-height"],
                 ["color", "background-color", "text-align", "line-height"],
                 ["font-family", "font-size", "font-weight", "font-style"],
+                ["position", "z-index", "overflow", "background-image"],
+                [
+                    "flex-direction",
+                    "flex-wrap",
+                    "justify-content",
+                    "align-items",
+                ],
             ] {
                 let line = keys.map(|k| format!("{k}: {}", s[k])).join("; ");
                 println!("{indent}  {line}");

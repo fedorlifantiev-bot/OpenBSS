@@ -87,6 +87,9 @@ impl Axis {
         }
     }
     pub fn used(&self, auto: f64) -> f64 {
-        self.specified.unwrap_or(auto).min(self.max).max(self.min)
+        self.constrain(self.specified.unwrap_or(auto))
+    }
+    pub fn constrain(&self, n: f64) -> f64 {
+        n.min(self.max).max(self.min)
     }
 }

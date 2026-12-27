@@ -5,6 +5,30 @@ pub(super) const PROPERTIES: &[(&str, &str, bool)] = &[
     ("font-size", "16px", true),
     ("color", "#000000", true),
     ("background-color", "#00000000", false),
+    ("background-image", "none", false),
+    ("background-repeat", "repeat", false),
+    ("background-size", "auto", false),
+    ("background-position", "left", false),
+    ("letter-spacing", "normal", true),
+    ("word-spacing", "normal", true),
+    ("position", "static", false),
+    ("top", "auto", false),
+    ("left", "auto", false),
+    ("bottom", "auto", false),
+    ("right", "auto", false),
+    ("z-index", "auto", false),
+    ("overflow", "visible", false),
+    ("flex-direction", "row", false),
+    ("flex-wrap", "nowrap", false),
+    ("flex-basis", "auto", false),
+    ("flex-grow", "0", false),
+    ("flex-shrink", "1", false),
+    ("order", "0", false),
+    ("justify-content", "flex-start", false),
+    ("align-items", "stretch", false),
+    ("align-self", "auto", false),
+    ("row-gap", "0px", false),
+    ("column-gap", "0px", false),
     ("display", "inline", false),
     ("font-weight", "400", true),
     ("font-style", "normal", true),
@@ -138,6 +162,42 @@ fn normalize(key: &str, s: &str) -> Option<String> {
         return Some(s.into());
     }
     let valid = match key {
+        "position" => matches!(s, "static" | "relative" | "absolute" | "fixed"),
+        "top" | "left" | "bottom" | "right" => {
+            s == "auto" || length(s).is_some_and(|(n, u)| n == 0. || !u.is_empty())
+        }
+        "z-index" | "order" => (key == "z-index" && s == "auto") || s.parse::<i32>().is_ok(),
+        "overflow" => matches!(s, "visible" | "hidden" | "clip" | "auto" | "scroll"),
+        "flex-direction" => matches!(s, "row" | "row-reverse" | "column" | "column-reverse"),
+        "flex-wrap" => matches!(s, "nowrap" | "wrap" | "wrap-reverse"),
+        "flex-grow" | "flex-shrink" => number(s).is_some_and(|v| (0.0..=1e6).contains(&v)),
+        "flex-basis" if s == "auto" => true,
+        "justify-content" => matches!(
+            s,
+            "flex-start"
+                | "start"
+                | "flex-end"
+                | "end"
+                | "center"
+                | "space-between"
+                | "space-around"
+                | "space-evenly"
+        ),
+        "align-self" if s == "auto" => true,
+        "align-items" | "align-self" => matches!(
+            s,
+            "start" | "end" | "flex-start" | "flex-end" | "center" | "stretch"
+        ),
+        "letter-spacing" | "word-spacing" => {
+            s == "normal" || length(s).is_some_and(|(n, u)| n == 0. || !matches!(u, "" | "%"))
+        }
+        "background-image" => s == "none" || image_url(s).is_some(),
+        "background-position" => matches!(
+            s,
+            "left" | "center" | "right" | "top" | "bottom" | "center center"
+        ),
+        "background-size" => matches!(s, "auto" | "cover" | "contain"),
+        "background-repeat" => matches!(s, "repeat" | "no-repeat" | "repeat-x" | "repeat-y"),
         "box-sizing" => matches!(s, "content-box" | "border-box"),
         "max-width" | "max-height" if s == "none" => true,
         k if k.starts_with("border-") && k.ends_with("-color") => return color(s),
@@ -186,6 +246,10 @@ fn normalize(key: &str, s: &str) -> Option<String> {
                 | "grid"
                 | "list-item"
                 | "table"
+                | "table-row"
+                | "table-row-group"
+                | "table-cell"
+                | "inline-flex"
                 | "contents"
         ),
         "visibility" => matches!(s, "visible" | "hidden" | "collapse"),
@@ -236,8 +300,97 @@ fn border(key: &str, value: &str) -> Option<Vec<(&'static str, String)>> {
     Some(out)
 }
 
+pub(super) fn image_url(value: &str) -> Option<&str> {
+    let (_, after) = value.split_once("url(")?;
+    let src = after.split_once(')')?.0.trim().trim_matches(['\'', '"']);
+    (!src.is_empty()).then_some(src)
+}
+
+fn shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, String)>> {
+    let words: Vec<_> = value.split_ascii_whitespace().collect();
+    let mut out = vec![];
+    match key {
+        "gap" => {
+            if words.len() > 2 {
+                return None;
+            }
+            out.push(("row-gap", normalize("row-gap", words.first()?)?));
+            out.push(("column-gap", normalize("column-gap", words.last()?)?));
+        }
+        "flex" => {
+            let (grow, shrink, basis) = match words.as_slice() {
+                ["none"] => ("0", "0", "auto"),
+                ["auto"] => ("1", "1", "auto"),
+                ["initial"] => ("0", "1", "auto"),
+                [a] if number(a).is_some() => (*a, "1", "0px"),
+                [a] => ("1", "1", *a),
+                [a, b] if number(b).is_some() => (*a, *b, "0px"),
+                [a, b] => (*a, "1", *b),
+                [a, b, c] => (*a, *b, *c),
+                _ => return None,
+            };
+            for (k, v) in [
+                ("flex-grow", grow),
+                ("flex-shrink", shrink),
+                ("flex-basis", basis),
+            ] {
+                out.push((k, normalize(k, v)?));
+            }
+        }
+        "font" => {
+            for (i, w) in words.iter().enumerate() {
+                let (size, line) = w.split_once('/').unwrap_or((w, "normal"));
+                if let Some(v) = normalize("font-size", size) {
+                    if i + 1 >= words.len() {
+                        return None;
+                    }
+                    out.push(("font-size", v));
+                    out.push(("line-height", normalize("line-height", line)?));
+                    out.push(("font-family", words[i + 1..].join(" ")));
+                    return Some(out);
+                }
+                if let Some(v) = normalize("font-style", w) {
+                    out.push(("font-style", v));
+                } else {
+                    out.push(("font-weight", normalize("font-weight", w)?));
+                }
+            }
+            return None;
+        }
+        "background" => {
+            if let Some(src) = image_url(value) {
+                out.push(("background-image", format!("url(\"{src}\")")));
+            } else if let Some(c) = normalize("background-color", value) {
+                return Some(vec![
+                    ("background-color", c),
+                    ("background-image", "none".into()),
+                ]);
+            }
+            for word in value.split([' ', '/']).filter(|v| !v.is_empty()) {
+                for k in [
+                    "background-color",
+                    "background-size",
+                    "background-position",
+                    "background-repeat",
+                    "background-image",
+                ] {
+                    if let Some(val) = normalize(k, word) {
+                        out.push((k, val));
+                        break;
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 pub(super) fn expand(d: &Declaration) -> Vec<(&'static str, String)> {
     let key = d.key.as_str();
+    if matches!(key, "gap" | "flex" | "font" | "background") {
+        return shorthand(key, &d.value).unwrap_or_default();
+    }
     if matches!(
         key,
         "border" | "border-left" | "border-right" | "border-top" | "border-bottom"
@@ -274,11 +427,6 @@ pub(super) fn expand(d: &Declaration) -> Vec<(&'static str, String)> {
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
     }
-    let key = if key == "background" {
-        "background-color"
-    } else {
-        key
-    };
     PROPERTIES
         .iter()
         .find(|(k, ..)| *k == key)
@@ -288,6 +436,9 @@ pub(super) fn expand(d: &Declaration) -> Vec<(&'static str, String)> {
 }
 
 pub(super) fn resolve(key: &str, value: &str, font: f64, root: f64) -> String {
+    if matches!(key, "flex-grow" | "flex-shrink" | "order" | "z-index") {
+        return value.into();
+    }
     let Some((n, u)) = length(value) else {
         return value.into();
     };

@@ -13,3 +13,16 @@ h6 { font-size: .67em }
 em, i { font-style: italic }
 code, pre { font-family: monospace }
 a[href] { color: #0000ee }
+table { display: table }
+thead, tbody, tfoot { display:table-row-group }
+tr { display:table-row }
+td, th { display:table-cell; padding:2px }
+th { font-weight:bold; text-align:center }
+input,select,textarea,button {display:inline-block; font:14px sans-serif; padding:4px 6px; background:white; color:#152238; border:1px solid #8899aa; border-radius:4px; overflow:hidden; box-sizing:border-box}
+input,select {width:160px; height:28px}
+input[type=checkbox],input[type=radio] {width:20px; height:20px; padding:0; text-align:center}
+input[type=radio] {border-radius:50%}
+input[type=submit],button {background:#e8edf5; text-align:center}
+textarea {width:240px;height:72px}
+input[type=hidden],option {display:none}
+input[disabled],button[disabled],select[disabled] {color:gray; background:#eeeeee}

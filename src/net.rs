@@ -364,14 +364,29 @@ impl Loader {
         let mut sheets = HashMap::new();
         let mut warnings = vec![];
         let mut budget = 64 * MIB;
-        let mut count = 0;
+        let mut queue = VecDeque::new();
         let deadline = Instant::now() + Duration::from_secs(45);
         for (id, _) in doc.walk(doc.root()) {
             if cancel() {
                 return Err("Загрузка отменена".into());
             }
             let node = doc.node(id);
+            if let Some(style) = node.attr("style") {
+                for src in crate::css::inline_backgrounds(style) {
+                    queue.push_back((None, src));
+                }
+            }
             let (src, limit) = match node.tag() {
+                Some("style")
+                    if node
+                        .attr("type")
+                        .is_none_or(|v| v.is_empty() || v.eq_ignore_ascii_case("text/css")) =>
+                {
+                    let mut sheet = Stylesheet::parse(&doc.text_content(id));
+                    queue.extend(sheet.backgrounds(&base).into_iter().map(|src| (None, src)));
+                    sheets.insert(id, sheet);
+                    continue;
+                }
                 Some("link")
                     if node.attr("rel").is_some_and(|v| {
                         v.split_ascii_whitespace()
@@ -386,7 +401,20 @@ impl Loader {
             let Some(src) = src.filter(|s| !s.is_empty()) else {
                 continue;
             };
-            if images.contains_key(src) && limit == IMAGE_LIMIT {
+            queue.push_back(((limit == CSS_LIMIT).then_some(id), src.to_owned()));
+        }
+        let mut count = 0;
+        while let Some((sheet_id, src)) = queue.pop_front() {
+            if cancel() {
+                return Err("Загрузка отменена".into());
+            }
+            let src = src.as_str();
+            let limit = if sheet_id.is_some() {
+                CSS_LIMIT
+            } else {
+                IMAGE_LIMIT
+            };
+            if images.contains_key(src) && sheet_id.is_none() {
                 continue;
             }
             if count >= 96 || budget == 0 || Instant::now() >= deadline {
@@ -436,8 +464,15 @@ impl Loader {
             match get(self) {
                 Ok(response) => {
                     budget -= response.bytes.len();
-                    if limit == CSS_LIMIT {
-                        sheets.insert(id, Stylesheet::parse(&response.text()));
+                    if let Some(id) = sheet_id {
+                        let mut sheet = Stylesheet::parse(&response.text());
+                        queue.extend(
+                            sheet
+                                .backgrounds(&response.url)
+                                .into_iter()
+                                .map(|src| (None, src)),
+                        );
+                        sheets.insert(id, sheet);
                     } else {
                         images.insert(src.to_owned(), response.bytes);
                     }
