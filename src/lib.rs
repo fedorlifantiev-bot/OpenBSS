@@ -4,6 +4,7 @@ pub mod css;
 mod dom;
 mod entities;
 pub mod events;
+pub mod js;
 pub mod layout;
 pub mod net;
 pub mod paint;

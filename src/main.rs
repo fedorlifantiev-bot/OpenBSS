@@ -25,7 +25,7 @@ fn run() -> Result<(), String> {
                 );
                 mode = arg;
             }
-            "--window" | "--dom" if mode.is_empty() => mode = arg,
+            "--window" | "--dom" | "--js" if mode.is_empty() => mode = arg,
             "--wireframe" => {
                 wireframe = Some(
                     args.next()
@@ -57,6 +57,7 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             "--help" | "-h" => {
+                println!("openbss --js [файл.js | -]  # выполнить JS");
                 println!(
                     "openbss [--window | --png файл.png | --dom | --tokens | --styles | --layout] [--css файл.css] [URL | файл.html | -]\nРазмер окна или PNG: --width 1024 --height 768\nopenbss --layout [--width 1024] [--height 768] [--wireframe схема.svg] [URL | файл.html | -]\nopenbss --css-tokens файл.css\nБез аргументов: демо в окне. Минус: читать из stdin."
                 );
@@ -86,6 +87,7 @@ fn run() -> Result<(), String> {
         }
     }
     let mut source = match path.as_deref() {
+        None if mode == "--js" => return Err("Укажите JS-файл или -".into()),
         None if mode == "--css-tokens" => Source::inline(include_str!("css/ua.css")),
         None => Source::demo(),
         Some("-") => {
@@ -109,6 +111,17 @@ fn run() -> Result<(), String> {
         return window::show(source, extra, width as i32, height as i32);
     }
     let mut loader = Loader::default();
+    if mode == "--js" {
+        let text = source.read(&mut loader, &|| false)?;
+        let result = openbss::js::evaluate(&text, Default::default())?;
+        for msg in result.log {
+            println!("{msg}");
+        }
+        if result.value != "undefined" {
+            println!("{}", result.value);
+        }
+        return Ok(());
+    }
     if matches!(mode.as_str(), "--dom" | "--tokens" | "--css-tokens") {
         let text = source.read(&mut loader, &|| false)?;
         match mode.as_str() {

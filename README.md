@@ -1,4 +1,4 @@
-# OpenBSS 0.7.0
+# OpenBSS 0.8.0
 
 Ядро HTML, DOM, CSS, разметки и отрисовки на Rust 2024 для Linux. Окно — GTK 4, графика — Cairo, текст — Pango, декодирование PNG/JPEG — GdkPixbuf. На Arch Linux для сборки нужны `rust`, `pkgconf`, `gtk4`, `pango`, `gdk-pixbuf2` и `cairo`, на Debian/Ubuntu — современный Rust, `pkg-config` и `libgtk-4-dev`. Для совпадения с демо нужны шрифты DejaVu.
 
@@ -19,6 +19,7 @@
 ./openbss --styles demo.html --css custom.css  # добавить свой локальный CSS
 ./openbss --css-tokens src/css/ua.css          # токены CSS
 echo '<p>Привет &amp; Rust' | ./openbss -
+echo 'function sq(x) { return x*x; } console.log(sq(9));' | ./openbss --js -
 ```
 
 Сборка: `cargo build --release --locked` или `make release` с тестами и Clippy. Новый исполняемый файл — `target/release/openbss`; для обновления копии в корне выполните `cp target/release/openbss ./openbss`.
@@ -73,6 +74,12 @@ assert_eq!(doc.text_content(msg), "Привет, мир!");
 ```
 
 `tokenize` выделяет теги, атрибуты, текст, комментарии, инструкции и DOCTYPE. `parse` строит дерево по индексам, добавляет html/head/body, обрабатывает пустые элементы и часть пропущенных закрывающих тегов. `NodeId` используется только в документе, который его создал. `walk` обходит дерево в глубину; `by_tag` ищет по имени. Таблица `src/entities.tsv` получена из https://html.spec.whatwg.org/entities.json (имя без & и десятичные кодовые точки).
+
+## JavaScript
+
+`--js файл.js` и `js::evaluate(source, limits)` выполняют ограниченное подмножество JS с собственным лексером, AST и интерпретатором. Поддержаны let/var/const, числа, строки, булевы значения, null/undefined, выражения, функции и стрелки, if/else, while, for, break, continue, return и console.log. Области видимости упрощены до стека вызовов, нет классов, массивов, произвольных объектов, замыканий, модулей и асинхронности. У кода нет примитивов файловой системы, сети и запуска процессов.
+
+По умолчанию: 64 КиБ исходного текста, 16384 токена, 100000 операций, 100 мс, бюджет 2 МиБ для строк, переменных и кода, ограниченная глубина. Бюджет учитывает выделения интерпретатора, это не лимит RSS всего процесса.
 
 ## Проверки
 
