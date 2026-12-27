@@ -15,6 +15,7 @@ pub(super) const PROPERTIES: &[(&str, &str, bool)] = &[
     ("width", "auto", false),
     ("height", "auto", false),
     ("box-sizing", "content-box", false),
+    ("border-radius", "0px", false),
     ("min-width", "0px", false),
     ("max-width", "none", false),
     ("min-height", "0px", false),
@@ -221,7 +222,7 @@ fn border(key: &str, value: &str) -> Option<Vec<(&'static str, String)>> {
     }
     let mut out = vec![];
     for &(k, initial, _) in PROPERTIES {
-        if k.starts_with(key) {
+        if k.starts_with(key) && k != "border-radius" {
             let i = if k.ends_with("-width") {
                 0
             } else if k.ends_with("-style") {

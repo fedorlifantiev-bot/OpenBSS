@@ -8,17 +8,14 @@ pub(super) fn line_height(style: &ComputedStyle) -> f64 {
     pixels(line, None).unwrap_or_else(|| font * line.parse::<f64>().unwrap_or(1.2))
 }
 
-pub(super) struct Measure(pango::Layout);
+pub(crate) struct Measure(pango::Layout);
 impl Measure {
     pub fn new() -> Self {
         let context = pangocairo::FontMap::default().create_context();
         Self(pango::Layout::new(&context))
     }
-    pub fn width(&self, s: &ComputedStyle, text: &str) -> f64 {
+    pub fn prepare(&self, s: &ComputedStyle, text: &str) -> &pango::Layout {
         let size = pixels(&s["font-size"], None).unwrap_or(16.);
-        if size == 0. {
-            return 0.;
-        }
         let mut font = pango::FontDescription::new();
         font.set_family(&s["font-family"].replace(['"', '\''], ""));
         let scale = pango::SCALE as f64;
@@ -31,6 +28,13 @@ impl Measure {
         }
         self.0.set_font_description(Some(&font));
         self.0.set_text(text);
-        self.0.size().0 as f64 / scale * (size / 1024.).max(1.)
+        &self.0
+    }
+    pub fn width(&self, s: &ComputedStyle, text: &str) -> f64 {
+        let size = pixels(&s["font-size"], None).unwrap_or(16.);
+        if size == 0. {
+            return 0.;
+        }
+        self.prepare(s, text).size().0 as f64 / pango::SCALE as f64 * (size / 1024.).max(1.)
     }
 }

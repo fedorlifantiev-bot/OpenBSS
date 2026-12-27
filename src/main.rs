@@ -1,3 +1,4 @@
+mod window;
 use std::{
     env, fs,
     io::{self, Read},
@@ -11,9 +12,19 @@ fn run() -> Result<(), String> {
     let (mut width, mut height) = (1024., 768.);
     let mut resized = false;
     let mut wireframe = None;
+    let mut png = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--png" if mode.is_empty() => {
+                png = Some(
+                    args.next()
+                        .filter(|f| f.ends_with(".png"))
+                        .ok_or("После --png укажите имя файла .png")?,
+                );
+                mode = arg;
+            }
+            "--window" | "--dom" if mode.is_empty() => mode = arg,
             "--wireframe" => {
                 wireframe = Some(
                     args.next()
@@ -46,7 +57,7 @@ fn run() -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "openbss [--tokens | --styles | --layout] [--css файл.css] [файл.html | -]\nopenbss --layout [--width 1024] [--height 768] [--wireframe схема.svg] [файл.html | -]\nopenbss --css-tokens файл.css\nБез аргументов: демо. Минус: читать из stdin."
+                    "openbss [--window | --png файл.png | --dom | --tokens | --styles | --layout] [--css файл.css] [файл.html | -]\nРазмер окна или PNG: --width 1024 --height 768\nopenbss --layout [--width 1024] [--height 768] [--wireframe схема.svg] [файл.html | -]\nopenbss --css-tokens файл.css\nБез аргументов: демо в окне. Минус: читать из stdin."
                 );
                 return Ok(());
             }
@@ -54,7 +65,7 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("Неизвестный аргумент: {arg}. См. --help")),
         }
     }
-    if resized || wireframe.is_some() {
+    if wireframe.is_some() || (resized && !matches!(mode.as_str(), "--window" | "--png")) {
         if mode.is_empty() {
             mode = "--layout".into();
         }
@@ -66,8 +77,11 @@ fn run() -> Result<(), String> {
         if mode.is_empty() {
             mode = "--styles".into();
         }
-        if mode != "--styles" && mode != "--layout" {
-            return Err("--css используется с --styles или --layout".into());
+        if !matches!(
+            mode.as_str(),
+            "--styles" | "--layout" | "--window" | "--png"
+        ) {
+            return Err("--css используется с --styles, --layout, --window или --png".into());
         }
     }
     let source = match path.as_deref() {
@@ -82,14 +96,34 @@ fn run() -> Result<(), String> {
         }
         Some(p) => fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?,
     };
-    if mode == "--layout" {
+    if mode.is_empty() {
+        mode = "--window".into();
+    }
+    if matches!(mode.as_str(), "--layout" | "--window" | "--png") {
         let doc = openbss::parse(&source);
-        let styles = openbss::css::compute(&doc, &extra);
-        let tree = openbss::layout::compute(&doc, &styles, width, height);
-        if let Some(file) = wireframe {
-            fs::write(&file, tree.wireframe(&styles)).map_err(|e| format!("{file}: {e}"))?;
+        let base = path
+            .as_deref()
+            .filter(|p| *p != "-")
+            .and_then(|p| std::path::Path::new(p).canonicalize().ok())
+            .and_then(|p| p.parent().map(|v| v.to_owned()));
+        let page = openbss::paint::Page::new(doc, &extra, base.as_deref());
+        if mode == "--window" {
+            return window::show(page, width as i32, height as i32);
         }
-        print!("{}", tree.dump(&doc));
+        let tree = page.layout(width, height);
+        if let Some(file) = png {
+            let surface = page.raster(&tree)?;
+            let mut output = fs::File::create(&file).map_err(|e| format!("{file}: {e}"))?;
+            surface
+                .write_to_png(&mut output)
+                .map_err(|e| e.to_string())?;
+            println!("{file}: {} × {} px", surface.width(), surface.height());
+            return Ok(());
+        }
+        if let Some(file) = wireframe {
+            fs::write(&file, tree.wireframe(&page.styles)).map_err(|e| format!("{file}: {e}"))?;
+        }
+        print!("{}", tree.dump(&page.doc));
     } else if mode == "--styles" {
         let doc = openbss::parse(&source);
         let styles = openbss::css::compute(&doc, &extra);

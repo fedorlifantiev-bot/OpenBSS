@@ -103,6 +103,24 @@ pub fn compute(doc: &Document, extra: &[Stylesheet]) -> StyleMap {
             continue;
         }
         let mut cascade = Cascade::default();
+        if node.tag() == Some("img") {
+            for key in ["width", "height"] {
+                if let Some(px) = node.attr(key).and_then(|v| v.parse::<u32>().ok()) {
+                    cascade.0.insert(
+                        key,
+                        (
+                            Priority {
+                                important: false,
+                                author: false,
+                                inline: false,
+                                specificity: [0; 3],
+                            },
+                            format!("{px}px"),
+                        ),
+                    );
+                }
+            }
+        }
         for (index, sheet) in std::iter::once(&*UA)
             .chain(&embedded)
             .chain(extra)

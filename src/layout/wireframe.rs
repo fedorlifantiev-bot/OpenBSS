@@ -27,7 +27,7 @@ impl LayoutBox {
             height = height.max(r.bottom());
             match &b.kind {
                 BoxKind::Viewport => (),
-                BoxKind::Block | BoxKind::InlineBlock => {
+                BoxKind::Block | BoxKind::InlineBlock | BoxKind::Image => {
                     outline(&mut marks, r, "#6266d8", "none");
                     if r != b.content {
                         outline(&mut marks, b.content, "#d77516", "5 4");

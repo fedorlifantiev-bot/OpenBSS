@@ -1,22 +1,35 @@
 <!doctype html>
 <html lang="ru">
 <head>
-  <title>OpenBSS 0.3</title>
+  <title>Последний свет на озере</title>
   <style>
-    :root { font-size: 18px }
-    body { color: #25243d; background: #f6f5ff; font-family: sans-serif }
-    #demo { margin: 20px auto; padding: 1rem 2rem; width: 90%; max-width: 720px;
-            box-sizing: border-box; border: 2px solid #663399; background: white }
-    #demo > h1 { color: rebeccapurple; font-size: 2em }
-    .note { color: red }
-    h1 + p.note { color: rgb(14 120 85) !important }
+    body { margin: 0; color: #153d39; background: #faf8f2; font-family: DejaVu Sans; font-size: 17px; line-height: 1.55 }
+    main { width: 89%; max-width: 840px; margin: 0 auto; padding: 24px 0 40px }
+    header { border-bottom: 1px solid #cbd7cd; padding-bottom: 16px; margin-bottom: 26px }
+    header img { width: 34px; margin-right: 6px }
+    header span { display: inline-block; font-weight: bold; font-size: 19px; margin-bottom: 3px }
+    .index { font-size: 12px; color: #53726b; margin: 0 0 0 14px; font-weight: normal; line-height: 2.5 }
+    .label { font-size: 12px; color: #ad4c31; font-weight: bold; margin: 0 0 10px }
+    h1 { font-family: DejaVu Serif; font-size: 42px; margin: 0 0 20px; line-height: 1.16 }
+    .lake { display: block; width: 100%; border-radius: 18px }
+    .caption { font-size: 13px; margin: 10px 0 24px; color: #55736b }
+    p { margin: 16px 0 }
+    .note { background: #e2efe6; padding: 16px 22px; border-left: 4px solid #318263; border-radius: 8px; color: #0e7855 !important }
+    h2 { font-size: 23px; margin: 26px 0 10px }
+    footer { border-top: 1px solid #cbd7cd; margin-top: 32px; padding-top: 18px; font-size: 13px; color: #53726b }
   </style>
 </head>
 <body>
   <main id="demo">
-    <h1>OpenBSS 0.3</h1>
-    <p class="note" style="color: blue">Этот текст <strong>наследует зелёный цвет</strong>.</p>
-    <p>Уменьшите ширину окна до 360 пикселей и сравните, как меняются переносы слов и высота этого блока.</p>
+    <header><img src="peak.png" alt="▲"><span>По тропе</span><span class="index">Полевой журнал</span></header>
+    <div class="label">МАРШРУТ 01　 /　 КАРЕЛИЯ</div>
+    <h1>Последний свет на озере</h1>
+    <img class="lake" src="lake.jpg" alt="Закат над лесным озером">
+    <div class="caption">Северный берег　 ·　 8,4 км　 ·　 3 часа пешком</div>
+    <p>С тропы озеро почти не видно. Только у старой сосны лес расступается, и сквозь ветви проступает узкая полоска света. Ещё несколько шагов — и мы на тёплом граните у самой воды.</p>
+    <p class="note" style="color: blue"><strong>Совет на вечер.</strong> Приходите за полчаса до заката. Солнце скроется за дальним хребтом раньше, чем вы ожидаете.</p>
+    <h2>Дорога обратно</h2>
+    <p>До развилки идите вдоль берега. Там, где тропа уходит в ельник, ищите белую отметку на камне. Отсюда до станции останется два километра.</p>
+    <footer>OpenBSS 0.4　 /　 Демонстрационная страница　 ·　 HTML + CSS + PNG + JPEG</footer>
   </main>
-</body>
-</html>
+</body></html>

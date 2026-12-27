@@ -1,12 +1,15 @@
-# OpenBSS 0.3.0
+# OpenBSS 0.4.0
 
-Ядро HTML, DOM, CSS и разметки на Rust 2024 для Linux. Для измерения текста используется системный Pango через `pangocairo`. На Arch Linux для сборки нужны `rust`, `pkgconf`, `pango` и `cairo`, на Debian/Ubuntu — современный Rust, `pkg-config`, `libpango1.0-dev` и `libcairo2-dev`. `serde_json` нужен для тестового адаптера.
+Ядро HTML, DOM, CSS, разметки и отрисовки на Rust 2024 для Linux. Окно — GTK 4, графика — Cairo, текст — Pango, декодирование PNG/JPEG — GdkPixbuf. На Arch Linux для сборки нужны `rust`, `pkgconf`, `gtk4`, `pango`, `gdk-pixbuf2` и `cairo`, на Debian/Ubuntu — современный Rust, `pkg-config` и `libgtk-4-dev`. Для совпадения с демо нужны шрифты DejaVu.
 
 Из каталога проекта:
 
 ```sh
-./openbss                     # встроенный пример → DOM
-./openbss demo.html           # локальный файл UTF-8 → DOM
+./openbss                     # встроенная страница в окне
+./openbss demo.html           # открыть локальный HTML в UTF-8
+./openbss --window --width 800 --height 600 demo.html
+./openbss --png page.png --width 1024 demo.html
+./openbss --dom demo.html     # дерево DOM
 ./openbss --tokens demo.html  # список токенов
 ./openbss --styles            # итоговые стили элементов демо
 ./openbss --layout --width 360 --height 640 demo.html
@@ -16,7 +19,13 @@
 echo '<p>Привет &amp; Rust' | ./openbss -
 ```
 
-Сборка: `cargo build --release --locked`. Новый исполняемый файл находится в `target/release/openbss`. Копия `./openbss` в архиве — готовая сборка версии 0.3.0.
+Сборка: `cargo build --release --locked`. Новый исполняемый файл находится в `target/release/openbss`. Копия `./openbss` в архиве — готовая сборка версии 0.4.0.
+
+## Окно и PNG
+
+Колесо мыши, полоса прокрутки, стрелки, пробел, Page Up/Down, Home и End перемещают страницу. При изменении размера окна пересчитывается разметка. Для просмотра с дополнительной таблицей стилей используйте `--window --css файл.css`. `--png` работает без дисплея: высота холста не меньше `--height`, длинный документ экспортируется целиком (до 48 Мп и 32767 px на сторону). `--width` без указания режима открывает режим `--layout` для совместимости с 0.3.
+
+`paint::Page` хранит стили и изображения; `layout` учитывает размеры PNG и JPEG, `draw` рисует дерево на Cairo, `raster` возвращает поверхность для экспорта. Изображения загружаются из каталога HTML и подкаталогов. При недоступном файле выводится alt. Размеры задаются CSS или атрибутами width/height в пикселях. Встроенное демо включает обе иллюстрации. Примеры результата: `demo-1024.png` и `demo-360.png`.
 
 ## Разметка
 
@@ -33,7 +42,7 @@ println!("{}", tree.dump(&doc));
 
 ## Стили
 
-`css::compute` возвращает таблицу из 37 свойств для каждого элемента. Сначала применяются правила браузера `src/css/ua.css`, затем блоки `<style>` и файлы `--css` по порядку, а также атрибуты `style`. Каскад учитывает `!important`, источник, специфичность и порядок. Поддержаны `inherit`, `initial`, `unset`, `currentColor`.
+`css::compute` возвращает таблицу из 38 свойств для каждого элемента. Сначала применяются правила браузера `src/css/ua.css`, затем блоки `<style>` и файлы `--css` по порядку, а также атрибуты `style`. Каскад учитывает `!important`, источник, специфичность и порядок. Поддержаны `inherit`, `initial`, `unset`, `currentColor`.
 
 Селекторы: тег, `*`, `.class`, `#id`, `[attr]`, `[attr=value]`, `:root`, `:first-child`, `:last-child`, комбинации, списки, пробел, `>`, `+`, `~`. Значения: HEX, RGB/RGBA и часть имён цветов, единицы px, em, rem, %, pt, pc, in, cm, mm. Проценты, зависящие от контейнера, сохраняются до расчёта геометрии. Для `margin` и `padding` порядок сторон: верх, право, низ, лево.
 
@@ -55,6 +64,7 @@ assert_eq!(doc.text_content(msg), "Привет, мир!");
 
 ```sh
 cargo test
+cargo test --bin openbss -- --ignored  # тест окна, нужен графический сеанс
 cargo test --test css -- --ignored  # локальные WPT: цвет в specificity-001..004 и 007
 cargo clippy --all-targets -- -D warnings
 cargo run --example html5lib -- ../LuchEngine/resources/html5lib-tests/tokenizer
@@ -62,4 +72,4 @@ cargo run --example html5lib -- ../LuchEngine/resources/html5lib-tests/tokenizer
 
 Последняя команда выводит статистику, `DETAIL=1` включает подробности несовпадений. Используется внешний набор https://github.com/html5lib/html5lib-tests. При сборке 0.1.0 совпали 6649 из 6649 проверенных выходных последовательностей токенов. Пропущен 171 случай с initialStates или doubleEscaped. Адаптер читает массивы tests, не проверяет позиции и коды ошибок, XML-режим или построение DOM.
 
-Ограничения: упрощённое восстановление HTML, глубина стека элементов до 512, без специальных алгоритмов таблиц, SVG, MathML и полной обработки script. Весь вход и дерево хранятся в памяти. CSS реализован частично: нет переменных, `calc()`, медиазапросов и автоматической загрузки `<link>`. Полноценной отрисовки страниц, загрузки URL и исполнения JavaScript пока нет.
+Ограничения: упрощённое восстановление HTML, глубина стека элементов до 512, без специальных алгоритмов таблиц, SVG, MathML и полной обработки script. Весь вход и дерево хранятся в памяти. CSS реализован частично: нет переменных, `calc()`, медиазапросов и автоматической загрузки `<link>`. `border-radius` принимает одно значение, сложные рамки упрощаются до сплошных. Пока нет загрузки URL, переходов по ссылкам и исполнения JavaScript.

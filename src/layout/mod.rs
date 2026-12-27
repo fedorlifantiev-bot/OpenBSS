@@ -8,8 +8,11 @@ use crate::{
 };
 use geometry::Axis;
 pub use geometry::{Edges, Rect};
+use std::collections::HashMap;
 use std::fmt::Write;
-use text::{Measure, line_height};
+pub(crate) use text::Measure;
+use text::line_height;
+pub type ImageSizes = HashMap<NodeId, (f64, f64)>;
 
 #[derive(Debug, PartialEq)]
 pub enum BoxKind {
@@ -18,6 +21,7 @@ pub enum BoxKind {
     Line,
     Text(String),
     InlineBlock,
+    Image,
 }
 
 #[derive(Debug)]
@@ -101,11 +105,22 @@ struct Engine<'a> {
     doc: &'a Document,
     styles: &'a StyleMap,
     measure: Measure,
+    images: &'a ImageSizes,
 }
 
 /// Reuse a computed style map when the viewport changes.
 pub fn compute(doc: &Document, styles: &StyleMap, width: f64, height: f64) -> LayoutBox {
+    with_images(doc, styles, width, height, &ImageSizes::new())
+}
+pub fn with_images(
+    doc: &Document,
+    styles: &StyleMap,
+    width: f64,
+    height: f64,
+    images: &ImageSizes,
+) -> LayoutBox {
     let engine = Engine {
+        images,
         doc,
         styles,
         measure: Measure::new(),
@@ -149,7 +164,16 @@ impl Engine<'_> {
         let edges = padding.horizontal() + border.horizontal();
         let axis = Axis::new(s, "width", Some(parent.width), edges);
         let available = parent.width - edges - margin.horizontal();
-        let auto = if inline && axis.specified.is_none() {
+        let vertical = Axis::new(
+            s,
+            "height",
+            base_height,
+            padding.vertical() + border.vertical(),
+        );
+        let image = self.images.get(&id);
+        let auto = if let Some(&(w, h)) = image {
+            vertical.specified.map_or(w, |v| v * w / h)
+        } else if inline && axis.specified.is_none() {
             self.measure
                 .width(s, &self.doc.text_content(id))
                 .min(available)
@@ -169,21 +193,18 @@ impl Engine<'_> {
                 _ => (),
             }
         }
-        let vertical = Axis::new(
-            s,
-            "height",
-            base_height,
-            padding.vertical() + border.vertical(),
-        );
         let definite = vertical.specified.map(|_| vertical.used(0.));
         let x = parent.x + margin.left + border.left + padding.left;
         let y = parent.y + collapse(previous, margin.top) + border.top + padding.top;
         let mut flow = Flow::new(id, s, x, y, width, definite);
         self.children(id, &mut flow);
         flow.flush(false);
-        let height = vertical.used(flow.y + flow.pending_margin - y);
+        let height =
+            vertical.used(image.map_or(flow.y + flow.pending_margin - y, |&(w, h)| width * h / w));
         LayoutBox {
-            kind: if inline {
+            kind: if image.is_some() {
+                BoxKind::Image
+            } else if inline {
                 BoxKind::InlineBlock
             } else {
                 BoxKind::Block
@@ -212,6 +233,24 @@ impl Engine<'_> {
                     match style["display"].as_str() {
                         "none" => (),
                         _ if name == "br" => flow.flush(true),
+                        _ if name == "img" && !self.images.contains_key(&child) => {
+                            if let Some(alt) = node.attr("alt") {
+                                self.words(child, alt, flow);
+                            }
+                        }
+                        "inline" if name == "img" => {
+                            let b = self.block(
+                                child,
+                                Rect {
+                                    width: flow.width,
+                                    ..Rect::default()
+                                },
+                                flow.definite,
+                                0.,
+                                true,
+                            );
+                            flow.add(b, true);
+                        }
                         "inline" | "contents" => self.children(child, flow),
                         "inline-block" => {
                             let r = Rect {
@@ -314,7 +353,7 @@ impl Flow {
             || self
                 .line
                 .last()
-                .is_some_and(|b| b.kind == BoxKind::InlineBlock);
+                .is_some_and(|b| matches!(b.kind, BoxKind::InlineBlock | BoxKind::Image));
         if can_wrap
             && !self.line.is_empty()
             && self.used + self.space.unwrap_or(0.) + r.width > self.width
