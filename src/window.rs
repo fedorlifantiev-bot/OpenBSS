@@ -1,6 +1,7 @@
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use openbss::{
     css::Stylesheet,
+    events::Action,
     layout::LayoutBox,
     net::{Loader, Source},
     paint::Page,
@@ -116,6 +117,36 @@ impl Browser {
             h as f64,
         );
         area.queue_draw();
+    }
+    fn apply(&self, area: &gtk::DrawingArea, action: Action) -> bool {
+        let (update, url) = {
+            let mut current = self.current.borrow_mut();
+            let Some((page, _)) = current.as_mut() else {
+                return false;
+            };
+            (page.interact(action), page.url.clone())
+        };
+        if update.changed {
+            self.resize(area, area.width(), area.height());
+            if matches!(action, Action::Tab { .. })
+                && let Some((page, tree)) = self.current.borrow().as_ref()
+                && let Some(r) = page.focused().and_then(|id| tree.element_rect(id))
+            {
+                self.scroll.clamp_page(r.y, r.bottom());
+            }
+        }
+        let mut error = update.error;
+        if let Some(target) = update.navigate {
+            match Source::follow(&url, target) {
+                Ok(next) => self.navigate(next, None, false),
+                Err(e) => error = Some(e),
+            }
+        }
+        if let Some(e) = error {
+            self.status.set_text(&e);
+            self.status.set_visible(true);
+        }
+        update.changed || !update.events.is_empty()
     }
 }
 
@@ -267,6 +298,14 @@ fn viewer(
                         let h = canvas.height() as f64;
                         b.scroll
                             .configure(0., 0., tree.scroll_height(), 48., h * 0.9, h);
+                        if let Some(r) = page
+                            .url
+                            .fragment()
+                            .and_then(|v| page.doc.get_element_by_id(v))
+                            .and_then(|id| tree.element_rect(id))
+                        {
+                            b.scroll.set_value(r.y);
+                        }
                         *b.current.borrow_mut() = Some((page, tree));
                         canvas.grab_focus();
                         canvas.queue_draw();
@@ -283,6 +322,7 @@ fn viewer(
     {
         let b = browser.clone();
         canvas.connect_resize(move |area, w, h| b.resize(area, w, h));
+        let browser = browser.clone();
         canvas.set_draw_func(move |_, cr, _, _| {
             if let Some((page, tree)) = browser.current.borrow().as_ref()
                 && let Err(e) = page.draw_scrolled(tree, cr, browser.scroll.value())
@@ -304,9 +344,64 @@ fn viewer(
         glib::Propagation::Stop
     });
     canvas.add_controller(wheel);
+    let click = gtk::GestureClick::new();
+    click.set_button(1);
+    let b = browser.clone();
+    let weak = canvas.downgrade();
+    click.connect_released(move |_, _, x, y| {
+        let Some(area) = weak.upgrade() else { return };
+        area.grab_focus();
+        let hit = b
+            .current
+            .borrow()
+            .as_ref()
+            .and_then(|(p, t)| p.hit_test(t, x, y, b.scroll.value()));
+        b.apply(&area, hit.map_or(Action::Blur, Action::Click));
+    });
+    canvas.add_controller(click);
+    let motion = gtk::EventControllerMotion::new();
+    let b = browser.clone();
+    let weak = canvas.downgrade();
+    motion.connect_motion(move |_, x, y| {
+        if let Some(area) = weak.upgrade() {
+            let target = b
+                .current
+                .borrow()
+                .as_ref()
+                .and_then(|(p, t)| p.action_target(p.hit_test(t, x, y, b.scroll.value())?));
+            area.set_cursor_from_name(target.map(|_| "pointer"));
+        }
+    });
+    canvas.add_controller(motion);
     let keys = gtk::EventControllerKey::new();
     let adjustment = scroll.clone();
-    keys.connect_key_pressed(move |_, key, _, _| {
+    let weak = canvas.downgrade();
+    keys.connect_key_pressed(move |_, key, _, mods| {
+        if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+            if key == gdk::Key::l {
+                browser.address.grab_focus();
+                browser.address.select_region(0, -1);
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
+        let action = match key {
+            gdk::Key::Return | gdk::Key::KP_Enter => Some(Action::Enter),
+            gdk::Key::BackSpace => Some(Action::Backspace),
+            gdk::Key::Escape => Some(Action::Blur),
+            gdk::Key::Tab | gdk::Key::ISO_Left_Tab => Some(Action::Tab {
+                backwards: mods.contains(gdk::ModifierType::SHIFT_MASK),
+            }),
+            gdk::Key::Down => Some(Action::Next),
+            gdk::Key::Up => Some(Action::Previous),
+            _ => key.to_unicode().map(Action::Character),
+        };
+        if let Some(action) = action
+            && let Some(area) = weak.upgrade()
+            && browser.apply(&area, action)
+        {
+            return glib::Propagation::Stop;
+        }
         let dy = match key {
             gdk::Key::Down => 48.,
             gdk::Key::Up => -48.,

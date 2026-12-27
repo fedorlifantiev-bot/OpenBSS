@@ -16,6 +16,9 @@ pub struct Page {
     pub doc: Document,
     pub styles: StyleMap,
     pub base: url::Url,
+    pub url: url::Url,
+    pub(crate) focus: Option<NodeId>,
+    pub(crate) edited: bool,
     sizes: ImageSizes,
     images: HashMap<NodeId, Pixbuf>,
     resources: HashMap<String, Pixbuf>,
@@ -54,6 +57,7 @@ impl Page {
             base,
             sheets,
             images: bytes,
+            source,
             ..
         } = loaded;
         let styles = css::compute_linked(&doc, extra, &sheets, (1024., 768.));
@@ -84,6 +88,9 @@ impl Page {
         Self {
             doc,
             base,
+            url: source.url,
+            focus: None,
+            edited: false,
             styles,
             images,
             sizes,
@@ -168,6 +175,12 @@ impl Page {
                 paint_background(cr, img, r, s)?;
             }
             borders(cr, b, s, radius)?;
+            if self.focus == Some(b.node) {
+                ink(cr, "#2979e5");
+                rounded(cr, r, radius);
+                cr.set_line_width(4.);
+                cr.stroke()?;
+            }
             if let Some(img) = self.images.get(&b.node) {
                 let c = b.content;
                 if c.width > 0. && c.height > 0. {

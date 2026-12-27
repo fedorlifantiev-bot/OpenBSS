@@ -254,6 +254,26 @@ pub struct Source {
 }
 
 impl Source {
+    /// Resolve a navigation without granting remote documents filesystem access.
+    pub fn follow(current: &Url, url: Url) -> Result<Self, String> {
+        if url.scheme() != "file" {
+            return Self::address(url.as_str());
+        }
+        let parent = current
+            .to_file_path()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_owned))
+            .ok_or("Локальный переход недоступен")?;
+        let path = url
+            .to_file_path()
+            .map_err(|_| "Некорректный путь")?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if !path.starts_with(parent) {
+            return Err("Переход за пределы каталога документа".into());
+        }
+        Ok(Self { url, html: None })
+    }
     pub fn address(address: &str) -> Result<Self, String> {
         let url = Url::parse(address).map_err(|e| format!("URL: {e}"))?;
         validate(&url)?;

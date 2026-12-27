@@ -48,6 +48,23 @@ impl Document {
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.0]
     }
+    /// Replace or remove an element attribute without changing the arena index.
+    pub fn set_attr(&mut self, id: NodeId, key: &str, value: Option<&str>) {
+        if let Kind::Element { attrs, .. } = &mut self.nodes[id.0].kind {
+            let key = key.to_ascii_lowercase();
+            match value {
+                Some(v) => {
+                    attrs.insert(key, v.replace('\0', "�"));
+                }
+                None => {
+                    attrs.remove(&key);
+                }
+            }
+        }
+    }
+    pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(Some(id), |&i| self.node(i).parent)
+    }
     pub fn walk(&self, root: NodeId) -> impl Iterator<Item = (NodeId, usize)> + '_ {
         let mut stack = vec![(root, 0)];
         std::iter::from_fn(move || {
