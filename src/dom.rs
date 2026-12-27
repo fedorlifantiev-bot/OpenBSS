@@ -99,6 +99,28 @@ impl Document {
             })
             .collect()
     }
+    /// Replace children with a text node. Detached handles keep their original indices.
+    pub fn set_text_content(&mut self, id: NodeId, text: &str) {
+        if self.node(id).tag().is_none() {
+            return;
+        }
+        let text = text.replace('\0', "�");
+        if !text.is_empty()
+            && let [child] = self.nodes[id.0].children.as_slice()
+        {
+            let child = *child;
+            if let Kind::Text(v) = &mut self.nodes[child.0].kind {
+                *v = text;
+                return;
+            }
+        }
+        for old in std::mem::take(&mut self.nodes[id.0].children) {
+            self.nodes[old.0].parent = None;
+        }
+        if !text.is_empty() {
+            self.append(id, Kind::Text(text));
+        }
+    }
     pub(crate) fn control_text(&self, id: NodeId) -> Option<String> {
         let node = self.node(id);
         let value = node.attr("value").unwrap_or("");

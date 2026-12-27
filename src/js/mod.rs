@@ -1,5 +1,8 @@
 //! A small, bounded interpreter. Programs have no system or network primitives.
+mod bindings;
 mod parser;
+use crate::{Document, NodeId};
+pub(crate) use bindings::Scripts;
 use parser::{Expr, Function, Stmt};
 use std::{
     collections::HashMap,
@@ -19,6 +22,11 @@ enum Value {
     Bool(bool),
     Function(Rc<Function>),
     Console,
+    Document,
+    Element(NodeId),
+    Style(NodeId),
+    ClassList(NodeId),
+    Event,
 }
 
 impl fmt::Display for Value {
@@ -31,6 +39,9 @@ impl fmt::Display for Value {
             Self::Undefined => f.write_str("undefined"),
             Self::Null => f.write_str("null"),
             Self::Console => f.write_str("[console]"),
+            Self::Element(_) => f.write_str("[element]"),
+            Self::Document => f.write_str("[document]"),
+            Self::Style(_) | Self::ClassList(_) | Self::Event => f.write_str("[object]"),
         }
     }
 }
@@ -64,6 +75,8 @@ impl Value {
             | (Self::Console, Self::Console) => true,
             (Self::Null, Self::Undefined) | (Self::Undefined, Self::Null) => !strict,
             (Self::Function(a), Self::Function(b)) => Rc::ptr_eq(a, b),
+            (Self::Element(a), Self::Element(b)) => a == b,
+            (Self::Document, Self::Document) | (Self::Event, Self::Event) => true,
             (Self::Null | Self::Undefined, _) | (_, Self::Null | Self::Undefined) => false,
             _ => !strict && self.number() == other.number(),
         }
@@ -94,7 +107,8 @@ pub struct Output {
 }
 
 pub fn evaluate(source: &str, limits: Limits) -> Result<Output> {
-    let mut runtime = Runtime::new(limits);
+    let mut state = Scripts::default();
+    let mut runtime = Runtime::new(limits, &mut state, None);
     let value = runtime.run(source)?;
     Ok(Output {
         value: value.to_string(),
@@ -110,8 +124,13 @@ enum Flow {
 }
 type Scope = HashMap<String, (Value, bool)>;
 
-struct Runtime {
-    scopes: Vec<Scope>,
+struct Runtime<'a> {
+    state: &'a mut Scripts,
+    doc: Option<&'a mut Document>,
+    event: Option<crate::events::Event>,
+    current: Option<NodeId>,
+    prevented: bool,
+    changed: bool,
     log: Vec<String>,
     steps: usize,
     bytes: usize,
@@ -119,10 +138,15 @@ struct Runtime {
     depth: usize,
 }
 
-impl Runtime {
-    fn new(limits: Limits) -> Self {
+impl<'a> Runtime<'a> {
+    fn new(limits: Limits, state: &'a mut Scripts, doc: Option<&'a mut Document>) -> Self {
         Self {
-            scopes: vec![Scope::new()],
+            state,
+            doc,
+            event: None,
+            current: None,
+            prevented: false,
+            changed: false,
             log: vec![],
             steps: limits.steps.min(1_000_000),
             bytes: limits.bytes.min(8 * 1024 * 1024),
@@ -163,7 +187,11 @@ impl Runtime {
     }
     fn declare(&mut self, name: &str, value: Value, constant: bool) -> Result<()> {
         self.allocate(name.len() + 48)?;
-        let scope = self.scopes.last_mut().ok_or("Нет области видимости")?;
+        let scope = self
+            .state
+            .scopes
+            .last_mut()
+            .ok_or("Нет области видимости")?;
         if scope.get(name).is_some_and(|(_, fixed)| *fixed) {
             return Err(format!("Повторная запись const {name}"));
         }
@@ -171,11 +199,16 @@ impl Runtime {
         Ok(())
     }
     fn lookup(&self, name: &str) -> Result<Value> {
-        if let Some((value, _)) = self.scopes.iter().rev().find_map(|s| s.get(name)) {
+        if let Some((value, _)) = self.state.scopes.iter().rev().find_map(|s| s.get(name)) {
             return Ok(value.clone());
         }
         match name {
             "console" => Ok(Value::Console),
+            "document" if self.doc.is_some() => Ok(Value::Document),
+            "event" if self.event.is_some() => Ok(Value::Event),
+            "this" if self.current.is_some() => {
+                Ok(self.current.map_or(Value::Null, Value::Element))
+            }
             _ => Err(format!("Неизвестное имя JS: {name}")),
         }
     }
@@ -228,10 +261,10 @@ impl Runtime {
         Ok(Flow::Normal(Value::Undefined))
     }
     fn call(&mut self, f: &Function, args: Vec<Value>) -> Result<Value> {
-        if self.scopes.len() >= 24 {
+        if self.state.scopes.len() >= 24 {
             return Err("Лимит вызовов JS".into());
         }
-        self.scopes.push(Scope::new());
+        self.state.scopes.push(Scope::new());
         let result = (|| {
             let mut args = args.into_iter();
             for param in &f.params {
@@ -243,7 +276,7 @@ impl Runtime {
                 _ => Err("break/continue вне цикла".into()),
             }
         })();
-        self.scopes.pop();
+        self.state.scopes.pop();
         result
     }
     fn binary(&mut self, left: Value, op: &str, right: Value) -> Result<Value> {
@@ -355,6 +388,7 @@ impl Runtime {
         match target {
             Expr::Name(name) => {
                 let (value, fixed) = self
+                    .state
                     .scopes
                     .iter_mut()
                     .rev()
@@ -366,13 +400,17 @@ impl Runtime {
                 *value = next;
                 Ok(())
             }
+            Expr::Member(obj, name) => {
+                let receiver = self.expr(obj)?;
+                self.dom_set(receiver, name, next)
+            }
             _ => Err("Недопустимая цель присваивания".into()),
         }
     }
     fn get(&mut self, receiver: Value, name: &str) -> Result<Value> {
         match (receiver, name) {
             (Value::String(s), "length") => Ok(Value::Number(s.encode_utf16().count() as f64)),
-            _ => Err(format!("Нет свойства {name}")),
+            (obj, _) => self.dom_get(obj, name),
         }
     }
     fn method(&mut self, receiver: Value, name: &str, args: Vec<Value>) -> Result<Value> {
@@ -393,7 +431,7 @@ impl Runtime {
                 self.log.push(line);
                 Ok(Value::Undefined)
             }
-            _ => Err(format!("Нет метода {name}")),
+            (obj, _) => self.dom_call(obj, name, args),
         }
     }
 }

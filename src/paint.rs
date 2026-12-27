@@ -19,6 +19,7 @@ pub struct Page {
     pub url: url::Url,
     pub(crate) focus: Option<NodeId>,
     pub(crate) edited: bool,
+    pub(crate) scripts: crate::js::Scripts,
     sizes: ImageSizes,
     images: HashMap<NodeId, Pixbuf>,
     resources: HashMap<String, Pixbuf>,
@@ -53,13 +54,18 @@ impl Page {
     }
     pub fn from_loaded(loaded: Loaded, extra: &[Stylesheet]) -> Self {
         let Loaded {
-            doc,
+            mut doc,
             base,
-            sheets,
+            mut sheets,
             images: bytes,
             source,
             ..
         } = loaded;
+        let mut scripts = crate::js::Scripts::default();
+        scripts.start(&mut doc);
+        for id in scripts.dirty_styles.drain(..) {
+            sheets.remove(&id);
+        }
         let styles = css::compute_linked(&doc, extra, &sheets, (1024., 768.));
         let mut images = HashMap::new();
         let mut sizes = ImageSizes::new();
@@ -91,6 +97,7 @@ impl Page {
             url: source.url,
             focus: None,
             edited: false,
+            scripts,
             styles,
             images,
             sizes,
@@ -99,8 +106,14 @@ impl Page {
             extra: extra.to_vec(),
         }
     }
+    pub fn script_messages(&self) -> &[String] {
+        &self.scripts.messages
+    }
     /// Recompute the cascade (including media queries) and geometry as one snapshot.
     pub fn reflow(&mut self, width: f64, height: f64) -> LayoutBox {
+        for id in self.scripts.dirty_styles.drain(..) {
+            self.sheets.remove(&id);
+        }
         self.styles = css::compute_linked(&self.doc, &self.extra, &self.sheets, (width, height));
         self.layout(width, height)
     }

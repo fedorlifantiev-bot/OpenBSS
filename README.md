@@ -1,4 +1,4 @@
-# OpenBSS 0.8.0
+# OpenBSS 0.9.0
 
 Ядро HTML, DOM, CSS, разметки и отрисовки на Rust 2024 для Linux. Окно — GTK 4, графика — Cairo, текст — Pango, декодирование PNG/JPEG — GdkPixbuf. На Arch Linux для сборки нужны `rust`, `pkgconf`, `gtk4`, `pango`, `gdk-pixbuf2` и `cairo`, на Debian/Ubuntu — современный Rust, `pkg-config` и `libgtk-4-dev`. Для совпадения с демо нужны шрифты DejaVu.
 
@@ -8,6 +8,7 @@
 ./openbss                     # встроенная страница в окне
 ./openbss demo.html           # открыть локальный HTML в UTF-8
 ./openbss https://example.org/
+./openbss examples/interactive.html  # изменение DOM, события и адаптивная форма
 ./openbss --png site.png https://example.org/
 ./openbss --window --width 800 --height 600 demo.html
 ./openbss --png page.png --width 1024 demo.html
@@ -80,6 +81,10 @@ assert_eq!(doc.text_content(msg), "Привет, мир!");
 `--js файл.js` и `js::evaluate(source, limits)` выполняют ограниченное подмножество JS с собственным лексером, AST и интерпретатором. Поддержаны let/var/const, числа, строки, булевы значения, null/undefined, выражения, функции и стрелки, if/else, while, for, break, continue, return и console.log. Области видимости упрощены до стека вызовов, нет классов, массивов, произвольных объектов, замыканий, модулей и асинхронности. У кода нет примитивов файловой системы, сети и запуска процессов.
 
 По умолчанию: 64 КиБ исходного текста, 16384 токена, 100000 операций, 100 мс, бюджет 2 МиБ для строк, переменных и кода, ограниченная глубина. Бюджет учитывает выделения интерпретатора, это не лимит RSS всего процесса.
+
+В `Page` после разбора документа выполняются до 32 встроенных классических `<script>` в порядке документа, с общим бюджетом. Внешние скрипты, `type=module` и вставка HTML не поддерживаются. `--dom` показывает исходное дерево, `--styles`, `--layout`, `--png` и окно — страницу после запуска скриптов. Ошибки и `console.log` доступны через `Page::script_messages()`.
+
+Доступны `getElementById`, `querySelector`, `document.body`, `textContent`, `id`, `className`, `classList`, `value`, `checked`, `style.color` и другие свойства стилей, `getAttribute`/`setAttribute`/`removeAttribute`. `addEventListener`, `onclick`, `onchange`, `onsubmit` и одноимённые атрибуты работают с всплытием, `event.target`, `currentTarget`, `preventDefault()`. Новый бюджет на каждое событие, до 128 обработчиков, суммарный бюджет записей DOM — 8 МиБ. После событий GTK вызывает `reflow` при изменениях.
 
 ## Проверки
 

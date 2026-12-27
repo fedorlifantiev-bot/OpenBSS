@@ -144,6 +144,9 @@ fn run() -> Result<(), String> {
         eprintln!("OpenBSS: {e}");
     }
     let mut page = openbss::paint::Page::from_loaded(loaded, &extra);
+    for msg in page.script_messages() {
+        eprintln!("JS: {msg}");
+    }
     if matches!(mode.as_str(), "--layout" | "--png") {
         let tree = page.reflow(width, height);
         if let Some(file) = png {

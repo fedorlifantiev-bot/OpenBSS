@@ -12,6 +12,24 @@ pub use syntax::{Stylesheet, Token, tokenize};
 use values::{PROPERTIES, expand, resolve};
 
 static UA: LazyLock<Stylesheet> = LazyLock::new(|| Stylesheet::parse(include_str!("ua.css")));
+impl Document {
+    pub fn query_selector(&self, selector: &str) -> Option<NodeId> {
+        self.query_from(self.root(), selector)
+    }
+    pub(crate) fn query_from(&self, root: NodeId, selector: &str) -> Option<NodeId> {
+        if selector.len() > 1024 {
+            return None;
+        }
+        let tokens = tokenize(selector);
+        let rules = tokens
+            .split(|t| *t == Token::Symbol(','))
+            .map(selectors::Selector::parse)
+            .collect::<Option<Vec<_>>>()?;
+        self.walk(root)
+            .skip(1)
+            .find_map(|(id, _)| rules.iter().any(|r| r.matches(self, id)).then_some(id))
+    }
+}
 pub type ComputedStyle = BTreeMap<&'static str, String>;
 pub type StyleMap = HashMap<NodeId, ComputedStyle>;
 

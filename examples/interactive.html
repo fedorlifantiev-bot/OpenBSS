@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>OpenBSS • Список чтения</title>
+<style>
+body { background:#f2f5f9; color:#243345; font:16px/1.5 sans-serif; margin:32px }
+main { background:white; max-width:740px; padding:28px; margin:auto; border-radius:16px }
+header, form { display:flex; align-items:center; gap:12px }
+header {justify-content:space-between}
+h1 { font:700 26px/1.3 sans-serif; margin:0 }
+button { background:#2456c2; color:white; border:none; padding:10px 16px; border-radius:8px }
+input { flex:1; height:40px }
+#book {padding:16px; background:#eaf0fb; border-radius:8px}
+#book.done { background:#daf4e5; color:#116348 }
+@media (max-width:540px) {body{margin:8px} main{padding:16px} header,form{flex-direction:column; align-items:stretch} input{flex:none;width:100%}}
+</style></head><body><main>
+<header><h1>Список чтения</h1><button id="toggle" type="button">Отметить прочитанным</button></header>
+<p id="book">История браузерных движков</p>
+<form><input name="book" placeholder="Название книги"><button>Заменить книгу</button></form>
+<p id="status">В планах</p>
+<a href="https://example.org/">Открыть example.org</a>
+</main><script>
+const book=document.getElementById('book');
+const status=document.getElementById('status');
+document.querySelector('#toggle').onclick=function(){
+    if(book.classList.toggle('done')) status.textContent='Прочитано'; else status.textContent='В планах';
+};
+document.querySelector('form').addEventListener('submit', e=>{
+    e.preventDefault();
+    const field=document.querySelector('input');
+    if(field.value){book.textContent=field.value;field.value='';book.classList.remove('done');status.textContent='В планах';}
+});
+</script></body></html>

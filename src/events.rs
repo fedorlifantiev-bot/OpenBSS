@@ -54,7 +54,7 @@ impl Document {
             .find(|&i| self.node(i).tag() == Some("form"))
     }
 
-    fn field_value(&self, id: NodeId) -> String {
+    pub(crate) fn field_value(&self, id: NodeId) -> String {
         let n = self.node(id);
         match n.tag() {
             Some("select") => self
@@ -128,8 +128,14 @@ impl Page {
         }
     }
     fn emit(&mut self, name: &'static str, target: NodeId, out: &mut Update) -> bool {
-        out.events.push(Event { name, target });
-        true
+        let event = Event { name, target };
+        out.events.push(event);
+        let result = self.scripts.dispatch(&mut self.doc, event);
+        out.changed |= result.changed;
+        if let Some(error) = result.error {
+            out.error = Some(error);
+        }
+        !result.prevented
     }
     fn submit(&mut self, submitter: NodeId, out: &mut Update) {
         let Some(form) = self.doc.form(submitter) else {
