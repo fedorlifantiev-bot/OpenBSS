@@ -1,26 +1,44 @@
 use crate::{Attributes, Token, tokenize};
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
+/// Stable arena handle scoped to its originating [`Document`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(usize);
 
+/// Node data independent of tree relationships.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// Synthetic document root, above the `html` element.
     Document,
+    /// Doctype name, empty if missing.
     Doctype(String),
+    /// Comment text.
     Comment(String),
+    /// Processing instruction target and data.
     Instruction(String, String),
+    /// Character data.
     Text(String),
-    Element { name: String, attrs: Attributes },
+    /// An HTML element.
+    Element {
+        /// ASCII-lowercase tag name.
+        name: String,
+        /// Attributes indexed by normalized names.
+        attrs: Attributes,
+    },
 }
 
+/// Read-only view of a node in the document arena.
 #[derive(Debug)]
 pub struct Node {
+    /// Payload of the node.
     pub kind: Kind,
+    /// Parent, absent on the root or a detached subtree root.
     pub parent: Option<NodeId>,
+    /// Direct children in document order.
     pub children: Vec<NodeId>,
 }
 impl Node {
+    /// Tag name, or `None` for non-elements.
     pub fn tag(&self) -> Option<&str> {
         if let Kind::Element { name, .. } = &self.kind {
             Some(name)
@@ -28,23 +46,53 @@ impl Node {
             None
         }
     }
+    /// Look up an attribute by ASCII case-insensitive name.
     pub fn attr(&self, key: &str) -> Option<&str> {
         if let Kind::Element { attrs, .. } = &self.kind {
-            attrs.get(&key.to_ascii_lowercase()).map(String::as_str)
+            if key.bytes().any(|b| b.is_ascii_uppercase()) {
+                attrs.get(&key.to_ascii_lowercase())
+            } else {
+                attrs.get(key)
+            }
+            .map(String::as_str)
         } else {
             None
         }
     }
+    pub(crate) fn is_stylesheet(&self) -> bool {
+        match self.tag() {
+            Some("style") => self
+                .attr("type")
+                .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css")),
+            Some("link") => {
+                self.attr("disabled").is_none()
+                    && self.attr("rel").is_some_and(|rel| {
+                        rel.split_ascii_whitespace()
+                            .any(|s| s.eq_ignore_ascii_case("stylesheet"))
+                    })
+            }
+            _ => false,
+        }
+    }
 }
 
+/// An arena-backed HTML tree. Use handles from this document only.
 #[derive(Debug)]
 pub struct Document {
     nodes: Vec<Node>,
+    // Both host and script writes must invalidate the same parsed <style> cache.
+    pub(crate) dirty_styles: HashSet<NodeId>,
 }
 impl Document {
+    /// The synthetic document node, including any prologue children.
     pub fn root(&self) -> NodeId {
         NodeId(0)
     }
+    /// Number of nodes in the arena, including detached nodes.
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+    /// Borrow a node. A handle from another document may panic or select an unrelated node.
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.0]
     }
@@ -62,9 +110,11 @@ impl Document {
             }
         }
     }
+    /// Walk up from `id` inclusive to the root of its subtree.
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(Some(id), |&i| self.node(i).parent)
     }
+    /// Preorder traversal of a subtree, starting with `(root, 0)`.
     pub fn walk(&self, root: NodeId) -> impl Iterator<Item = (NodeId, usize)> + '_ {
         let mut stack = vec![(root, 0)];
         std::iter::from_fn(move || {
@@ -79,10 +129,12 @@ impl Document {
             Some((id, depth))
         })
     }
+    /// First connected element with this exact `id` attribute.
     pub fn get_element_by_id(&self, key: &str) -> Option<NodeId> {
         self.walk(self.root())
             .find_map(|(id, _)| (self.node(id).attr("id") == Some(key)).then_some(id))
     }
+    /// Connected elements with this ASCII case-insensitive tag name, in tree order.
     pub fn by_tag<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = NodeId> + 'a {
         self.walk(self.root()).filter_map(move |(id, _)| {
             self.node(id)
@@ -91,6 +143,7 @@ impl Document {
                 .then_some(id)
         })
     }
+    /// Concatenate text in a subtree, independent of visibility or computed styles.
     pub fn text_content(&self, id: NodeId) -> String {
         self.walk(id)
             .filter_map(|(child, _)| match &self.node(child).kind {
@@ -101,8 +154,12 @@ impl Document {
     }
     /// Replace children with a text node. Detached handles keep their original indices.
     pub fn set_text_content(&mut self, id: NodeId, text: &str) {
-        if self.node(id).tag().is_none() {
-            return;
+        match self.node(id).tag() {
+            None => return,
+            Some("style") => {
+                self.dirty_styles.insert(id);
+            }
+            _ => (),
         }
         let text = text.replace('\0', "�");
         if !text.is_empty()
@@ -277,6 +334,7 @@ fn close(doc: &Document, stack: &mut Vec<NodeId>, name: &str) {
 /// Build a document with implicit html/head/body and basic HTML error recovery.
 pub fn parse(input: &str) -> Document {
     let mut doc = Document {
+        dirty_styles: HashSet::new(),
         nodes: vec![Node {
             kind: Kind::Document,
             parent: None,

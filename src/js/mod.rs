@@ -86,8 +86,11 @@ impl Value {
 /// Limits are applied to one execution. Size limits include source and generated strings.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    /// Operation budget, capped at 1,000,000.
     pub steps: usize,
+    /// Wall-clock budget checked between operations, capped at one second.
     pub timeout: Duration,
+    /// Interpreter allocation budget, capped at 8 MiB; not a process RSS limit.
     pub bytes: usize,
 }
 impl Default for Limits {
@@ -100,12 +103,17 @@ impl Default for Limits {
     }
 }
 
+/// Result of a successful standalone script evaluation.
 #[derive(Debug)]
 pub struct Output {
+    /// String representation of the last result, including `undefined`.
     pub value: String,
+    /// Messages from `console.log` in evaluation order.
     pub log: Vec<String>,
 }
 
+/// Run a standalone program in a fresh scope without a document.
+/// Syntax errors, runtime errors and exhausted budgets return a diagnostic.
 pub fn evaluate(source: &str, limits: Limits) -> Result<Output> {
     let mut state = Scripts::default();
     let mut runtime = Runtime::new(limits, &mut state, None);
@@ -224,6 +232,15 @@ impl<'a> Runtime<'a> {
     }
     fn statement(&mut self, stmt: &Stmt) -> Result<Flow> {
         self.tick()?;
+        if self.depth >= 64 {
+            return Err("Лимит вложенности JS".into());
+        }
+        self.depth += 1;
+        let flow = self.execute(stmt);
+        self.depth -= 1;
+        flow
+    }
+    fn execute(&mut self, stmt: &Stmt) -> Result<Flow> {
         match stmt {
             Stmt::Block(stmts) => return self.block(stmts),
             Stmt::Declare(name, expr, constant) => {

@@ -23,6 +23,29 @@ fn specificity_and_source_order() {
 }
 
 #[test]
+fn repeated_rules_preserve_specificity_inheritance_and_overrides() {
+    let doc = parse(
+        "<style>#first, span{color:blue}.item{color:red}</style>
+        <div style='font-size:12px'><span class=item id=first></span><span class=item></span>
+        <span class=item style='color:green'></span><span class=item></span></div>
+        <div style='font-size:24px'><span class=item></span></div>
+        <img width=15><img width=21><img>",
+    );
+    let styles = compute(&doc, &[]);
+    let spans: Vec<_> = doc.by_tag("span").map(|id| &styles[&id]).collect();
+    assert_eq!(spans[0]["color"], "#0000ff");
+    assert_eq!(spans[1]["color"], "#ff0000");
+    assert_eq!(spans[2]["color"], "#008000");
+    assert_eq!(spans[3]["font-size"], "12px");
+    assert_eq!(spans[4]["font-size"], "24px");
+    let widths: Vec<_> = doc
+        .by_tag("img")
+        .map(|id| styles[&id]["width"].as_str())
+        .collect();
+    assert_eq!(widths, ["15px", "21px", "auto"]);
+}
+
+#[test]
 fn demo_important_and_inheritance() {
     let d = parse(include_str!("../demo.html"));
     let styles = compute(&d, &[]);

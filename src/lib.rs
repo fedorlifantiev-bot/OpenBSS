@@ -1,5 +1,6 @@
-//! OpenBSS: HTML, DOM and CSS style computation.
+#![doc = include_str!("../docs/API.md")]
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 pub mod css;
 mod dom;
 mod entities;

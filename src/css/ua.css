@@ -1,5 +1,5 @@
 html, body, main, article, section, nav, aside, header, footer, div, p, pre, blockquote, ul, ol, h1, h2, h3, h4, h5, h6, form, figure, hr { display: block }
-head, title, meta, link, script, style, template, [hidden] { display: none }
+head, title, meta, link, script, style, template { display: none }
 body { margin: 8px }
 p, ul, ol, blockquote { margin: 1em 0 }
 ul, ol { padding-left: 40px }
@@ -26,3 +26,4 @@ input[type=submit],button {background:#e8edf5; text-align:center}
 textarea {width:240px;height:72px}
 input[type=hidden],option {display:none}
 input[disabled],button[disabled],select[disabled] {color:gray; background:#eeeeee}
+[hidden] {display:none}

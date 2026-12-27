@@ -12,10 +12,16 @@ use gtk4::{
 };
 use std::{collections::HashMap, f64::consts::FRAC_PI_2, path::Path};
 
+/// Live document with computed styles, decoded resources, focus and script state.
+/// Use a current layout snapshot from this page for painting and hit testing.
 pub struct Page {
+    /// Active document. Call [`Self::reflow`] after changing its contents.
     pub doc: Document,
+    /// Computed styles from construction or the most recent reflow.
     pub styles: StyleMap,
+    /// Address used to resolve relative links and form actions.
     pub base: url::Url,
+    /// Document address after redirects.
     pub url: url::Url,
     pub(crate) focus: Option<NodeId>,
     pub(crate) edited: bool,
@@ -47,12 +53,27 @@ fn decode(data: &[u8]) -> Option<Pixbuf> {
     loader.pixbuf()
 }
 
+fn refresh_sheets(doc: &mut Document, sheets: &mut HashMap<NodeId, Stylesheet>, base: &url::Url) {
+    for id in std::mem::take(&mut doc.dirty_styles) {
+        let mut sheet = Stylesheet::parse(&doc.text_content(id));
+        // Resolve against the same base as the original. Reflow never performs I/O.
+        sheet.backgrounds(base);
+        sheets.insert(id, sheet);
+    }
+}
+
 impl Page {
-    /// A base directory enables local images. Without it only embedded demo assets are available.
+    /// Run embedded scripts and compute styles at 1024×768 without network access.
+    /// A base directory enables local resources. Otherwise only demo assets are available.
     pub fn new(doc: Document, extra: &[Stylesheet], base: Option<&Path>) -> Self {
         Self::from_loaded(Loader::local(doc, base), extra)
     }
+    /// Like [`Self::from_loaded_at`] with the default 1024×768 viewport.
     pub fn from_loaded(loaded: Loaded, extra: &[Stylesheet]) -> Self {
+        Self::from_loaded_at(loaded, extra, 1024., 768.)
+    }
+    /// Build a page and execute embedded scripts once at the requested initial size.
+    pub fn from_loaded_at(loaded: Loaded, extra: &[Stylesheet], width: f64, height: f64) -> Self {
         let Loaded {
             mut doc,
             base,
@@ -63,12 +84,8 @@ impl Page {
         } = loaded;
         let mut scripts = crate::js::Scripts::default();
         scripts.start(&mut doc);
-        for id in scripts.dirty_styles.drain(..) {
-            sheets.remove(&id);
-        }
-        let styles = css::compute_linked(&doc, extra, &sheets, (1024., 768.));
-        let mut images = HashMap::new();
-        let mut sizes = ImageSizes::new();
+        refresh_sheets(&mut doc, &mut sheets, &base);
+        let styles = css::compute_linked(&doc, extra, &sheets, (width, height));
         let mut resources = HashMap::new();
         let mut remaining = 48_000_000i64;
         for (src, buf) in bytes {
@@ -82,16 +99,7 @@ impl Page {
                 }
             }
         }
-        for id in doc.by_tag("img") {
-            let Some(src) = doc.node(id).attr("src") else {
-                continue;
-            };
-            if let Some(p) = resources.get(src) {
-                sizes.insert(id, (p.width() as f64, p.height() as f64));
-                images.insert(id, p.clone());
-            }
-        }
-        Self {
+        let mut page = Self {
             doc,
             base,
             url: source.url,
@@ -99,30 +107,50 @@ impl Page {
             edited: false,
             scripts,
             styles,
-            images,
-            sizes,
+            images: HashMap::new(),
+            sizes: ImageSizes::new(),
             resources,
             sheets,
             extra: extra.to_vec(),
+        };
+        page.bind_images();
+        page
+    }
+    fn bind_images(&mut self) {
+        self.images.clear();
+        self.sizes.clear();
+        for id in self.doc.by_tag("img") {
+            if let Some(p) = self
+                .doc
+                .node(id)
+                .attr("src")
+                .and_then(|src| self.resources.get(src))
+            {
+                self.sizes.insert(id, (p.width() as f64, p.height() as f64));
+                self.images.insert(id, p.clone());
+            }
         }
     }
+    /// Recent console output and startup errors. Handler errors appear in [`crate::events::Update`].
     pub fn script_messages(&self) -> &[String] {
         &self.scripts.messages
     }
     /// Recompute the cascade (including media queries) and geometry as one snapshot.
     pub fn reflow(&mut self, width: f64, height: f64) -> LayoutBox {
-        for id in self.scripts.dirty_styles.drain(..) {
-            self.sheets.remove(&id);
-        }
+        self.bind_images();
+        refresh_sheets(&mut self.doc, &mut self.sheets, &self.base);
         self.styles = css::compute_linked(&self.doc, &self.extra, &self.sheets, (width, height));
         self.layout(width, height)
     }
+    /// Build geometry with the current styles. Use [`Self::reflow`] after a resize or edit.
     pub fn layout(&self, width: f64, height: f64) -> LayoutBox {
         layout::with_images(&self.doc, &self.styles, width, height, &self.sizes)
     }
+    /// Paint the supplied layout onto a Cairo context at zero scroll.
     pub fn draw(&self, tree: &LayoutBox, cr: &Context) -> Result<(), cairo::Error> {
         self.draw_scrolled(tree, cr, 0.)
     }
+    /// Paint at a vertical offset in CSS pixels, keeping fixed-position fragments stationary.
     pub fn draw_scrolled(
         &self,
         tree: &LayoutBox,
@@ -136,11 +164,27 @@ impl Page {
             .filter_map(|tag| self.doc.by_tag(tag).next())
             .find(|id| {
                 let s = &self.styles[id];
-                s["display"] != "none" && s["background-color"] != "#00000000"
+                s["display"] != "none"
+                    && (s["background-color"] != "#00000000" || s["background-image"] != "none")
             });
         if let Some(id) = background {
             ink(cr, &self.styles[&id]["background-color"]);
             cr.paint()?;
+            let s = &self.styles[&id];
+            if let Some(img) =
+                css::background_src(&s["background-image"]).and_then(|key| self.resources.get(key))
+            {
+                paint_background(
+                    cr,
+                    img,
+                    Rect {
+                        y: -scroll,
+                        height: tree.scroll_height(),
+                        ..tree.content
+                    },
+                    s,
+                )?;
+            }
         }
         let measure = Measure::new();
         let (_, top, _, bottom) = cr.clip_extents()?;
@@ -182,8 +226,9 @@ impl Page {
                 ink(cr, &s["background-color"]);
                 cr.paint()?;
             }
-            if let Some(img) =
-                css::background_src(&s["background-image"]).and_then(|key| self.resources.get(key))
+            if Some(b.node) != background
+                && let Some(img) = css::background_src(&s["background-image"])
+                    .and_then(|key| self.resources.get(key))
             {
                 paint_background(cr, img, r, s)?;
             }
@@ -210,6 +255,7 @@ impl Page {
         }
         cr.status()
     }
+    /// Render an entire page to ARGB32, limited to 48 megapixels and 32,767 px per side.
     pub fn raster(&self, tree: &LayoutBox) -> Result<ImageSurface, String> {
         let w = tree.content.width.ceil() as i32;
         let h = tree.scroll_height().ceil() as i32;
@@ -265,6 +311,7 @@ impl LayoutBox {
             }
         })
     }
+    /// Scrollable lower bound in CSS pixels, excluding fixed and clipped overflow.
     pub fn scroll_height(&self) -> f64 {
         let mut stack = vec![self];
         let mut height = 0f64;

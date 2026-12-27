@@ -1,16 +1,23 @@
 use crate::css::ComputedStyle;
 
+/// Axis-aligned rectangle in CSS pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
+    /// Left edge.
     pub x: f64,
+    /// Top edge.
     pub y: f64,
+    /// Horizontal extent.
     pub width: f64,
+    /// Vertical extent.
     pub height: f64,
 }
 impl Rect {
+    /// Y coordinate of the lower edge.
     pub fn bottom(self) -> f64 {
         self.y + self.height
     }
+    /// Expand each side outwards by the corresponding edge width.
     pub fn expand(self, e: Edges) -> Self {
         Self {
             x: self.x - e.left,
@@ -21,17 +28,24 @@ impl Rect {
     }
 }
 
+/// Four physical offsets in CSS pixels. Margins can be negative.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edges {
+    /// Top offset.
     pub top: f64,
+    /// Right offset.
     pub right: f64,
+    /// Bottom offset.
     pub bottom: f64,
+    /// Left offset.
     pub left: f64,
 }
 impl Edges {
+    /// Sum of left and right offsets.
     pub fn horizontal(self) -> f64 {
         self.left + self.right
     }
+    /// Sum of top and bottom offsets.
     pub fn vertical(self) -> f64 {
         self.top + self.bottom
     }

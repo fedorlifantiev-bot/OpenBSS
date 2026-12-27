@@ -15,7 +15,6 @@ pub(crate) struct Scripts {
     handlers: Vec<Handler>,
     pub messages: Vec<String>,
     remaining: usize,
-    pub dirty_styles: Vec<NodeId>,
 }
 
 impl Default for Scripts {
@@ -25,7 +24,6 @@ impl Default for Scripts {
             handlers: vec![],
             messages: vec![],
             remaining: 8 * 1024 * 1024,
-            dirty_styles: vec![],
         }
     }
 }
@@ -259,9 +257,6 @@ impl Runtime<'_> {
         let text = value.to_string();
         match (obj, key) {
             (Value::Element(id), "textContent" | "innerText") => {
-                if self.document()?.node(id).tag() == Some("style") {
-                    self.state.dirty_styles.push(id);
-                }
                 self.mutation(text.len())?.set_text_content(id, &text);
                 Ok(())
             }

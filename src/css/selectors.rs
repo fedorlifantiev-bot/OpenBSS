@@ -128,6 +128,9 @@ impl Selector {
         Some(Self { parts, specificity })
     }
     pub fn matches(&self, doc: &Document, id: NodeId) -> bool {
+        if let [(_, tests)] = self.parts.as_slice() {
+            return doc.node(id).tag().is_some() && tests.iter().all(|test| test.matches(doc, id));
+        }
         let mut candidates = vec![id];
         for (i, (relation, tests)) in self.parts.iter().enumerate().rev() {
             candidates.retain(|&n| {

@@ -1,13 +1,13 @@
+use crate::isolation::{Remote, Reply};
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use openbss::{
-    css::Stylesheet,
     events::Action,
     layout::LayoutBox,
-    net::{Loader, Source},
+    net::{Loaded, Loader, Source},
     paint::Page,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{
         Arc,
@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-pub fn show(source: Source, extra: Vec<Stylesheet>, width: i32, height: i32) -> Result<(), String> {
+pub fn show(source: Source, extra: Vec<String>, width: i32, height: i32) -> Result<(), String> {
     gtk::init().map_err(|e| {
         format!("Не удалось открыть дисплей: {e}. Для экспорта используйте --png файл.png")
     })?;
@@ -25,7 +25,7 @@ pub fn show(source: Source, extra: Vec<Stylesheet>, width: i32, height: i32) -> 
         .application_id("org.openbss.Viewer")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    let extra = Rc::new(extra);
+    let extra = Arc::new(extra);
     app.connect_activate(move |app| {
         let (window, canvas, _) = viewer(app, source.clone(), extra.clone(), width, height);
         window.present();
@@ -62,8 +62,15 @@ struct Job {
     index: Option<usize>,
     refresh: bool,
 }
+enum Ready {
+    Local(Box<Loaded>),
+    Remote(Box<Remote>),
+}
 struct Browser {
     current: RefCell<Option<(Page, LayoutBox)>>,
+    remote: RefCell<Option<Box<Remote>>>,
+    frame: RefCell<Option<cairo::ImageSurface>>,
+    adjusting: Cell<bool>,
     history: RefCell<History>,
     generation: Arc<AtomicU64>,
     jobs: mpsc::Sender<Job>,
@@ -102,6 +109,10 @@ impl Browser {
         if w <= 0 || h <= 0 {
             return;
         }
+        if let Some(remote) = self.remote.borrow_mut().as_mut() {
+            remote.send(format!("view {w} {h} {}", self.scroll.value() as u32));
+            return;
+        }
         let mut current = self.current.borrow_mut();
         let Some((page, tree)) = current.as_mut() else {
             return;
@@ -119,6 +130,10 @@ impl Browser {
         area.queue_draw();
     }
     fn apply(&self, area: &gtk::DrawingArea, action: Action) -> bool {
+        if let Some(remote) = self.remote.borrow_mut().as_mut() {
+            remote.key(action);
+            return true;
+        }
         let (update, url) = {
             let mut current = self.current.borrow_mut();
             let Some((page, _)) = current.as_mut() else {
@@ -148,12 +163,52 @@ impl Browser {
         }
         update.changed || !update.events.is_empty()
     }
+    fn receive_frame(&self, area: &gtk::DrawingArea) -> Result<(), String> {
+        let reply = self.remote.borrow_mut().as_mut().and_then(|r| r.receive());
+        let Some(reply) = reply else { return Ok(()) };
+        match reply? {
+            Reply::Cursor(pointer) => area.set_cursor_from_name(pointer.then_some("pointer")),
+            Reply::Frame {
+                width,
+                height,
+                pixels,
+                upper,
+                scroll,
+                link,
+                error,
+            } => {
+                let image = cairo::ImageSurface::create_for_data(
+                    pixels,
+                    cairo::Format::ARgb32,
+                    width,
+                    height,
+                    width * 4,
+                )
+                .map_err(|e| e.to_string())?;
+                *self.frame.borrow_mut() = Some(image);
+                self.adjusting.set(true);
+                let h = height as f64;
+                self.scroll
+                    .configure(scroll, 0., upper.max(h), 48., h * 0.9, h);
+                self.adjusting.set(false);
+                area.queue_draw();
+                if !error.is_empty() {
+                    self.status.set_text(&error);
+                    self.status.set_visible(true);
+                }
+                if !link.is_empty() {
+                    self.navigate(Source::address(&link)?, None, false);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn viewer(
     app: &gtk::Application,
     source: Source,
-    extra: Rc<Vec<Stylesheet>>,
+    extra: Arc<Vec<String>>,
     width: i32,
     height: i32,
 ) -> (gtk::ApplicationWindow, gtk::DrawingArea, gtk::Adjustment) {
@@ -209,6 +264,7 @@ fn viewer(
     let (tx, results) = mpsc::sync_channel(1);
     let generation = Arc::new(AtomicU64::new(0));
     let latest = generation.clone();
+    let worker_css = extra.clone();
     std::thread::spawn(move || {
         let mut loader = Loader::default();
         for job in rx {
@@ -219,7 +275,16 @@ fn viewer(
             if job.refresh {
                 loader.clear();
             }
-            let result = loader.load(job.source, &cancelled);
+            let result = if matches!(job.source.url.scheme(), "http" | "https") {
+                Remote::open(&mut loader, &job.source, &worker_css, &cancelled)
+                    .map(Box::new)
+                    .map(Ready::Remote)
+            } else {
+                loader
+                    .load(job.source, &cancelled)
+                    .map(Box::new)
+                    .map(Ready::Local)
+            };
             if !cancelled() && tx.send((job.id, job.index, result)).is_err() {
                 break;
             }
@@ -227,6 +292,9 @@ fn viewer(
     });
     let browser = Rc::new(Browser {
         current: RefCell::new(None),
+        remote: RefCell::new(None),
+        frame: RefCell::new(None),
+        adjusting: Cell::new(false),
         history: RefCell::default(),
         generation,
         jobs,
@@ -268,49 +336,76 @@ fn viewer(
             let (Some(window), Some(canvas)) = (window.upgrade(), canvas.upgrade()) else {
                 return glib::ControlFlow::Break;
             };
+            if let Err(e) = b.receive_frame(&canvas) {
+                status.set_text(&e);
+                status.set_visible(true);
+            }
             if let Ok((id, index, result)) = results.try_recv()
                 && id == b.generation.load(Ordering::Relaxed)
             {
                 match result {
-                    Ok(data) => {
+                    Ok(ready) => {
+                        let (source, title, warning) = match &ready {
+                            Ready::Local(data) => (
+                                data.source.clone(),
+                                data.doc
+                                    .by_tag("title")
+                                    .next()
+                                    .map(|id| data.doc.text_content(id))
+                                    .unwrap_or_else(|| data.source.url.to_string()),
+                                data.warnings.first().cloned().unwrap_or_default(),
+                            ),
+                            Ready::Remote(r) => {
+                                (r.source.clone(), r.title.clone(), r.warning.clone())
+                            }
+                        };
                         let mut history = b.history.borrow_mut();
-                        history.commit(data.source.clone(), index);
+                        history.commit(source.clone(), index);
                         back.set_sensitive(history.pos > 0);
                         forward.set_sensitive(history.pos + 1 < history.entries.len());
-                        address.set_text(data.source.url.as_str());
-                        let title = data
-                            .doc
-                            .by_tag("title")
-                            .next()
-                            .map(|id| data.doc.text_content(id))
-                            .unwrap_or_else(|| data.source.url.to_string());
+                        address.set_text(source.url.as_str());
                         window.set_title(Some(&format!(
                             "{} — OpenBSS {}",
                             title.trim(),
                             env!("CARGO_PKG_VERSION")
                         )));
-                        status.set_visible(!data.warnings.is_empty());
-                        if let Some(e) = data.warnings.first() {
-                            status.set_text(e);
+                        status.set_visible(!warning.is_empty());
+                        status.set_text(&warning);
+                        b.current.borrow_mut().take();
+                        b.remote.borrow_mut().take();
+                        b.frame.borrow_mut().take();
+                        b.scroll.set_value(0.);
+                        match ready {
+                            Ready::Remote(r) => {
+                                *b.remote.borrow_mut() = Some(r);
+                                b.resize(&canvas, canvas.width(), canvas.height());
+                            }
+                            Ready::Local(data) => {
+                                let (w, h) = (canvas.width() as f64, canvas.height() as f64);
+                                let page =
+                                    Page::from_loaded_at(*data, &crate::sheets(&extra), w, h);
+                                let tree = page.layout(w, h);
+                                b.scroll
+                                    .configure(0., 0., tree.scroll_height(), 48., h * 0.9, h);
+                                if let Some(r) = page
+                                    .url
+                                    .fragment()
+                                    .and_then(|v| page.doc.get_element_by_id(v))
+                                    .and_then(|id| tree.element_rect(id))
+                                {
+                                    b.scroll.set_value(r.y);
+                                }
+                                *b.current.borrow_mut() = Some((page, tree));
+                            }
                         }
-                        let mut page = Page::from_loaded(data, &extra);
-                        let tree = page.reflow(canvas.width() as f64, canvas.height() as f64);
-                        let h = canvas.height() as f64;
-                        b.scroll
-                            .configure(0., 0., tree.scroll_height(), 48., h * 0.9, h);
-                        if let Some(r) = page
-                            .url
-                            .fragment()
-                            .and_then(|v| page.doc.get_element_by_id(v))
-                            .and_then(|id| tree.element_rect(id))
-                        {
-                            b.scroll.set_value(r.y);
-                        }
-                        *b.current.borrow_mut() = Some((page, tree));
                         canvas.grab_focus();
                         canvas.queue_draw();
                     }
                     Err(e) => {
+                        let history = b.history.borrow();
+                        if let Some(current) = history.entries.get(history.pos) {
+                            address.set_text(current.url.as_str());
+                        }
                         status.set_text(&e);
                         status.set_visible(true);
                     }
@@ -324,6 +419,15 @@ fn viewer(
         canvas.connect_resize(move |area, w, h| b.resize(area, w, h));
         let browser = browser.clone();
         canvas.set_draw_func(move |_, cr, _, _| {
+            if let Some(frame) = browser.frame.borrow().as_ref() {
+                if let Err(e) = cr
+                    .set_source_surface(frame, 0., 0.)
+                    .and_then(|_| cr.paint())
+                {
+                    eprintln!("OpenBSS: {e}");
+                }
+                return;
+            }
             if let Some((page, tree)) = browser.current.borrow().as_ref()
                 && let Err(e) = page.draw_scrolled(tree, cr, browser.scroll.value())
             {
@@ -332,8 +436,15 @@ fn viewer(
         });
     }
     let weak = canvas.downgrade();
+    let weak_browser = Rc::downgrade(&browser);
     scroll.connect_value_changed(move |_| {
         if let Some(canvas) = weak.upgrade() {
+            if let Some(b) = weak_browser.upgrade()
+                && !b.adjusting.get()
+                && b.remote.borrow().is_some()
+            {
+                b.resize(&canvas, canvas.width(), canvas.height());
+            }
             canvas.queue_draw();
         }
     });
@@ -351,6 +462,10 @@ fn viewer(
     click.connect_released(move |_, _, x, y| {
         let Some(area) = weak.upgrade() else { return };
         area.grab_focus();
+        if let Some(remote) = b.remote.borrow_mut().as_mut() {
+            remote.send(format!("click {} {}", x as u32, y as u32));
+            return;
+        }
         let hit = b
             .current
             .borrow()
@@ -364,6 +479,10 @@ fn viewer(
     let weak = canvas.downgrade();
     motion.connect_motion(move |_, x, y| {
         if let Some(area) = weak.upgrade() {
+            if let Some(remote) = b.remote.borrow_mut().as_mut() {
+                remote.send(format!("hover {} {}", x as u32, y as u32));
+                return;
+            }
             let target = b
                 .current
                 .borrow()
@@ -430,7 +549,7 @@ mod tests {
             .flags(gio::ApplicationFlags::NON_UNIQUE)
             .build();
         app.register(None::<&gio::Cancellable>).unwrap();
-        let (window, canvas, adj) = viewer(&app, Source::demo(), Rc::new(vec![]), 800, 450);
+        let (window, canvas, adj) = viewer(&app, Source::demo(), Arc::new(vec![]), 800, 450);
         window.present();
         let ctx = glib::MainContext::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);

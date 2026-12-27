@@ -1,5 +1,6 @@
 use openbss::{
     layout::{BoxKind, LayoutBox},
+    net::{Loader, Source},
     paint::Page,
     parse,
 };
@@ -32,6 +33,50 @@ fn flex_reflows_on_media_change() {
     let narrow = page.reflow(320., 200.);
     assert_eq!(find(&page, &narrow, "b").content.y, 34.);
     assert_eq!(find(&page, &narrow, "b").content.width, 320.);
+}
+
+#[test]
+fn viewport_units_follow_initial_size_and_orientation() {
+    let source = Source::inline(
+        "<style>body{margin:0}main{width:50vw;height:25vh;padding:5vmin 10vmax}
+         @media (orientation:portrait){main{width:75vw}}</style>
+         <main id=box></main><script>console.log('start');</script>",
+    );
+    let loaded = Loader::default().load(source, &|| false).unwrap();
+    let mut page = Page::from_loaded_at(loaded, &[], 800., 400.);
+    let wide = page.layout(800., 400.);
+    let b = find(&page, &wide, "box");
+    assert_eq!((b.content.width, b.content.height), (400., 100.));
+    assert_eq!((b.content.x, b.content.y), (80., 20.));
+    let tall = page.reflow(300., 600.);
+    let b = find(&page, &tall, "box");
+    assert_eq!((b.content.width, b.content.height), (225., 150.));
+    assert_eq!((b.content.x, b.content.y), (60., 15.));
+    assert_eq!(page.script_messages(), ["start"]);
+}
+
+#[test]
+fn reflow_tracks_host_and_script_changes_to_style_and_image() {
+    let mut page = Page::new(
+        parse(
+            r#"<style>img{display:block;width:39px}</style>
+            <img id=pic src='peak.png'><img hidden src='lake.jpg'>
+            <button onclick="document.querySelector('style').textContent='img{width:78px}';document.getElementById('pic').src='lake.jpg'">Change</button>"#,
+        ),
+        &[],
+        None,
+    );
+    let style = page.doc.by_tag("style").next().unwrap();
+    let button = page.doc.by_tag("button").next().unwrap();
+    let tree = page.layout(400., 200.);
+    assert_eq!(find(&page, &tree, "pic").content.height, 39.);
+    page.doc.set_text_content(style, "img{width:52px}");
+    let tree = page.reflow(400., 200.);
+    assert_eq!(find(&page, &tree, "pic").content.height, 52.);
+    let update = page.interact(openbss::events::Action::Click(button));
+    assert!(update.changed && update.error.is_none(), "{update:?}");
+    let tree = page.reflow(400., 200.);
+    assert_eq!(find(&page, &tree, "pic").content.height, 28.);
 }
 
 #[test]

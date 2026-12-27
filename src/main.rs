@@ -1,12 +1,20 @@
+#![forbid(unsafe_code)]
+
+mod isolation;
 mod window;
 use openbss::net::{DOCUMENT_LIMIT, Loader, Source};
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     io::{self, Read},
     process::ExitCode,
 };
 
 fn run() -> Result<(), String> {
+    if env::args().nth(1).as_deref() == Some("--renderer") {
+        return isolation::worker();
+    }
     let mut path = None;
     let mut mode = String::new();
     let mut extra = vec![];
@@ -49,8 +57,18 @@ fn run() -> Result<(), String> {
             }
             "--css" => {
                 let file = args.next().ok_or("Укажите файл после --css")?;
-                let css = fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
-                extra.push(openbss::css::Stylesheet::parse(&css));
+                if extra.len() >= 16 {
+                    return Err("Лимит --css: 16 файлов до 2 МиБ".into());
+                }
+                const MAX_CSS: usize = 2 * 1024 * 1024;
+                let mut css = String::new();
+                fs::File::open(&file)
+                    .and_then(|f| f.take(MAX_CSS as u64 + 1).read_to_string(&mut css))
+                    .map_err(|e| format!("{file}: {e}"))?;
+                if css.len() > MAX_CSS {
+                    return Err(format!("{file}: превышен лимит CSS 2 МиБ"));
+                }
+                extra.push(css);
             }
             "--version" | "-V" => {
                 println!("OpenBSS {}", env!("CARGO_PKG_VERSION"));
@@ -59,7 +77,7 @@ fn run() -> Result<(), String> {
             "--help" | "-h" => {
                 println!("openbss --js [файл.js | -]  # выполнить JS");
                 println!(
-                    "openbss [--window | --png файл.png | --dom | --tokens | --styles | --layout] [--css файл.css] [URL | файл.html | -]\nРазмер окна или PNG: --width 1024 --height 768\nopenbss --layout [--width 1024] [--height 768] [--wireframe схема.svg] [URL | файл.html | -]\nopenbss --css-tokens файл.css\nБез аргументов: демо в окне. Минус: читать из stdin."
+                    "openbss [--window | --png файл.png | --dom | --tokens | --styles | --layout] [--css файл.css] [URL | файл.html | -]\nРазмер для --window, --png, --styles и --layout: --width 1024 --height 768\nopenbss --layout [--wireframe схема.svg] [URL | файл.html | -]\nopenbss --css-tokens файл.css\nБез аргументов: демо в окне. Минус: читать из stdin. Для HTTP(S) нужны bubblewrap и prlimit."
                 );
                 return Ok(());
             }
@@ -67,12 +85,14 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("Неизвестный аргумент: {arg}. См. --help")),
         }
     }
-    if wireframe.is_some() || (resized && !matches!(mode.as_str(), "--window" | "--png")) {
+    if wireframe.is_some()
+        || (resized && !matches!(mode.as_str(), "--window" | "--png" | "--styles"))
+    {
         if mode.is_empty() {
             mode = "--layout".into();
         }
         if mode != "--layout" {
-            return Err("Размер окна и SVG-схема доступны для --layout".into());
+            return Err("Проверьте режим: --wireframe доступен только для --layout, размеры — для --layout, --styles, --png и --window".into());
         }
     }
     if !extra.is_empty() {
@@ -86,7 +106,7 @@ fn run() -> Result<(), String> {
             return Err("--css используется с --styles, --layout, --window или --png".into());
         }
     }
-    let mut source = match path.as_deref() {
+    let source = match path.as_deref() {
         None if mode == "--js" => return Err("Укажите JS-файл или -".into()),
         None if mode == "--css-tokens" => Source::inline(include_str!("css/ua.css")),
         None => Source::demo(),
@@ -110,58 +130,107 @@ fn run() -> Result<(), String> {
     if mode == "--window" {
         return window::show(source, extra, width as i32, height as i32);
     }
-    let mut loader = Loader::default();
+    let request = Request {
+        mode: &mode,
+        width,
+        height,
+        svg: wireframe.is_some(),
+        extra: &extra,
+    };
+    let artifact = if matches!(source.url.scheme(), "http" | "https") {
+        isolation::export(source, &request)?
+    } else {
+        render(source, &mut Loader::default(), &request)?
+    };
+    if let Some(file) = wireframe {
+        fs::write(&file, artifact.svg).map_err(|e| format!("{file}: {e}"))?;
+    }
+    if let Some(file) = png {
+        fs::write(&file, artifact.png).map_err(|e| format!("{file}: {e}"))?;
+        println!("{file}: {}", artifact.text);
+    } else {
+        print!("{}", artifact.text);
+    }
+    Ok(())
+}
+
+struct Request<'a> {
+    mode: &'a str,
+    width: f64,
+    height: f64,
+    svg: bool,
+    extra: &'a [String],
+}
+#[derive(Default)]
+struct Artifact {
+    text: String,
+    svg: String,
+    png: Vec<u8>,
+}
+fn sheets(extra: &[String]) -> Vec<openbss::css::Stylesheet> {
+    extra
+        .iter()
+        .map(|s| openbss::css::Stylesheet::parse(s))
+        .collect()
+}
+
+fn render(
+    mut source: Source,
+    loader: &mut Loader,
+    request: &Request<'_>,
+) -> Result<Artifact, String> {
+    let (mode, width, height) = (request.mode, request.width, request.height);
+    let mut output = Artifact::default();
     if mode == "--js" {
-        let text = source.read(&mut loader, &|| false)?;
+        let text = source.read(loader, &|| false)?;
         let result = openbss::js::evaluate(&text, Default::default())?;
         for msg in result.log {
-            println!("{msg}");
+            writeln!(output.text, "{msg}").unwrap();
         }
         if result.value != "undefined" {
-            println!("{}", result.value);
+            writeln!(output.text, "{}", result.value).unwrap();
         }
-        return Ok(());
+        return Ok(output);
     }
-    if matches!(mode.as_str(), "--dom" | "--tokens" | "--css-tokens") {
-        let text = source.read(&mut loader, &|| false)?;
-        match mode.as_str() {
+    if matches!(mode, "--dom" | "--tokens" | "--css-tokens") {
+        let text = source.read(loader, &|| false)?;
+        match mode {
             "--css-tokens" => {
                 for t in openbss::css::tokenize(&text) {
-                    println!("{t:?}");
+                    writeln!(output.text, "{t:?}").unwrap();
                 }
             }
             "--tokens" => {
                 for t in openbss::tokenize(&text) {
-                    println!("{t:?}");
+                    writeln!(output.text, "{t:?}").unwrap();
                 }
             }
-            _ => print!("{}", openbss::parse(&text)),
+            _ => output.text = openbss::parse(&text).to_string(),
         }
-        return Ok(());
+        return Ok(output);
     }
     let loaded = loader.load(source, &|| false)?;
     for e in &loaded.warnings {
         eprintln!("OpenBSS: {e}");
     }
-    let mut page = openbss::paint::Page::from_loaded(loaded, &extra);
+    let page = openbss::paint::Page::from_loaded_at(loaded, &sheets(request.extra), width, height);
     for msg in page.script_messages() {
         eprintln!("JS: {msg}");
     }
-    if matches!(mode.as_str(), "--layout" | "--png") {
-        let tree = page.reflow(width, height);
-        if let Some(file) = png {
+    if matches!(mode, "--layout" | "--png") {
+        let tree = page.layout(width, height);
+        if mode == "--png" {
             let surface = page.raster(&tree)?;
-            let mut output = fs::File::create(&file).map_err(|e| format!("{file}: {e}"))?;
             surface
-                .write_to_png(&mut output)
+                .write_to_png(&mut output.png)
                 .map_err(|e| e.to_string())?;
-            println!("{file}: {} × {} px", surface.width(), surface.height());
-            return Ok(());
+            output.text = format!("{} × {} px", surface.width(), surface.height());
+            return Ok(output);
         }
-        if let Some(file) = wireframe {
-            fs::write(&file, tree.wireframe(&page.styles)).map_err(|e| format!("{file}: {e}"))?;
+        if request.svg {
+            output.svg = tree.wireframe(&page.styles);
         }
-        print!("{}", tree.dump(&page.doc));
+        output.text = tree.dump(&page.doc);
     } else if mode == "--styles" {
         let doc = page.doc;
         let styles = page.styles;
@@ -176,7 +245,7 @@ fn run() -> Result<(), String> {
                 .split_ascii_whitespace()
                 .map(|s| format!(".{s}"))
                 .collect::<String>();
-            println!("{indent}{tag}{name}{classes}");
+            writeln!(output.text, "{indent}{tag}{name}{classes}").unwrap();
             let s = &styles[&id];
             for keys in [
                 ["display", "width", "height", "visibility"],
@@ -192,22 +261,22 @@ fn run() -> Result<(), String> {
                 ],
             ] {
                 let line = keys.map(|k| format!("{k}: {}", s[k])).join("; ");
-                println!("{indent}  {line}");
+                writeln!(output.text, "{indent}  {line}").unwrap();
             }
             for key in ["margin", "padding"] {
                 let sides = ["top", "right", "bottom", "left"]
                     .map(|side| s[format!("{key}-{side}").as_str()].as_str());
-                println!("{indent}  {key}: {}", sides.join(" "));
+                writeln!(output.text, "{indent}  {key}: {}", sides.join(" ")).unwrap();
             }
-            println!("{indent}  box-sizing: {}", s["box-sizing"]);
+            writeln!(output.text, "{indent}  box-sizing: {}", s["box-sizing"]).unwrap();
             for side in ["top", "right", "bottom", "left"] {
                 let parts = ["width", "style", "color"]
                     .map(|key| s[format!("border-{side}-{key}").as_str()].as_str());
-                println!("{indent}  border-{side}: {}", parts.join(" "));
+                writeln!(output.text, "{indent}  border-{side}: {}", parts.join(" ")).unwrap();
             }
         }
     }
-    Ok(())
+    Ok(output)
 }
 fn main() -> ExitCode {
     match run() {

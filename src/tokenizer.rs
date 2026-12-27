@@ -1,24 +1,39 @@
 use crate::entities::decode;
 use std::collections::BTreeMap;
 
+/// HTML attributes keyed by ASCII-lowercase names; the first duplicate wins.
 pub type Attributes = BTreeMap<String, String>;
 
+/// An HTML token emitted before tree construction and error recovery.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Token {
+    /// A document type declaration, including any external identifiers.
     Doctype {
+        /// Lowercase name, if present.
         name: Option<String>,
+        /// Whether the tokenizer detected a quirks-triggering syntax error.
         force_quirks: bool,
+        /// Optional PUBLIC identifier.
         public_id: Option<String>,
+        /// Optional SYSTEM identifier.
         system_id: Option<String>,
     },
+    /// Opening tag.
     Start {
+        /// ASCII-lowercase tag name.
         name: String,
+        /// Decoded attributes.
         attrs: Attributes,
+        /// Whether the tag ended with a self-closing slash.
         self_closing: bool,
     },
+    /// Closing tag name.
     End(String),
+    /// Adjacent character data, using the current element's text mode.
     Text(String),
+    /// Comment content without delimiters.
     Comment(String),
+    /// Processing instruction target and data.
     Instruction(String, String),
 }
 

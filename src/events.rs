@@ -6,29 +6,49 @@ use crate::{
 };
 use url::Url;
 
+/// One host input to [`Page::interact`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Activate the hit node and dispatch a bubbling click.
     Click(NodeId),
-    Tab { backwards: bool },
+    /// Move focus through visible controls and links in tree order.
+    Tab {
+        /// Select the previous item, as for Shift+Tab.
+        backwards: bool,
+    },
+    /// Activate, submit, or insert a newline in a textarea.
     Enter,
+    /// Delete the last character in the focused editable control.
     Backspace,
+    /// Append a printable character, or activate a non-text control with space.
     Character(char),
+    /// Select the next enabled option.
     Next,
+    /// Select the previous enabled option.
     Previous,
+    /// Remove focus, committing outstanding edits.
     Blur,
 }
 
+/// An event emitted during input processing, before any default action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
+    /// `click`, `change`, or `submit`.
     pub name: &'static str,
+    /// The original target, before bubbling.
     pub target: NodeId,
 }
 
+/// Effects returned to the host after synchronous event handling.
 #[derive(Default, Debug)]
 pub struct Update {
+    /// Dispatched events, including those whose default action was cancelled.
     pub events: Vec<Event>,
+    /// Requested navigation; the host decides whether to follow it.
     pub navigate: Option<Url>,
+    /// Recompute layout and repaint when true.
     pub changed: bool,
+    /// Script or default action failure, if any.
     pub error: Option<String>,
 }
 
@@ -99,6 +119,7 @@ impl Document {
 }
 
 impl Page {
+    /// Topmost visible fragment at viewport `(x, y)` with the given vertical scroll offset.
     pub fn hit_test(&self, tree: &LayoutBox, x: f64, y: f64, scroll: f64) -> Option<NodeId> {
         tree.fragments(scroll)
             .filter(|(b, dy, clip)| {
@@ -109,9 +130,11 @@ impl Page {
             .map(|(b, ..)| b.node)
             .last()
     }
+    /// Nearest focusable element starting at `id` and walking towards the root.
     pub fn action_target(&self, id: NodeId) -> Option<NodeId> {
         self.doc.ancestors(id).find(|&i| self.doc.focusable(i))
     }
+    /// Current keyboard focus, if any.
     pub fn focused(&self) -> Option<NodeId> {
         self.focus
     }
@@ -324,6 +347,7 @@ impl Page {
 }
 
 impl LayoutBox {
+    /// Border box of the first painted fragment for `id` at zero scroll.
     pub fn element_rect(&self, id: NodeId) -> Option<Rect> {
         self.fragments(0.)
             .find_map(|(b, ..)| (b.node == id).then(|| b.border_box()))

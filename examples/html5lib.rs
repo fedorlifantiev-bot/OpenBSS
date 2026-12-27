@@ -75,4 +75,5 @@ fn main() {
     }
     println!("Data state token output: {passed}/{total}, skipped: {skipped}");
     assert!(total > 0);
+    assert_eq!(passed, total, "token output mismatch; rerun with DETAIL=1");
 }

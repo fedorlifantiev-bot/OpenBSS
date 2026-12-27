@@ -149,7 +149,10 @@ fn color(s: &str) -> Option<String> {
 }
 
 fn length(s: &str) -> Option<(f64, &str)> {
-    for unit in ["rem", "em", "px", "%", "pt", "in", "cm", "mm", "pc"] {
+    // Match longer suffixes before their tails (rem/em and vmin/in).
+    for unit in [
+        "rem", "em", "px", "%", "pt", "vmin", "in", "cm", "mm", "pc", "vw", "vh", "vmax",
+    ] {
         if let Some(n) = s.strip_suffix(unit) {
             return Some((number(n)?, unit));
         }
@@ -435,7 +438,13 @@ pub(super) fn expand(d: &Declaration) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-pub(super) fn resolve(key: &str, value: &str, font: f64, root: f64) -> String {
+pub(super) fn resolve(
+    key: &str,
+    value: &str,
+    font: f64,
+    root: f64,
+    (width, height): (f64, f64),
+) -> String {
     if matches!(key, "flex-grow" | "flex-shrink" | "order" | "z-index") {
         return value.into();
     }
@@ -443,6 +452,10 @@ pub(super) fn resolve(key: &str, value: &str, font: f64, root: f64) -> String {
         return value.into();
     };
     let scale = match u {
+        "vw" => width / 100.,
+        "vh" => height / 100.,
+        "vmin" => width.min(height) / 100.,
+        "vmax" => width.max(height) / 100.,
         "rem" => root,
         "em" => font,
         "pt" => 96. / 72.,

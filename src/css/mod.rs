@@ -5,7 +5,7 @@ mod values;
 use crate::{Document, NodeId};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 use syntax::{Declaration, declarations};
 pub use syntax::{Stylesheet, Token, tokenize};
@@ -13,6 +13,7 @@ use values::{PROPERTIES, expand, resolve};
 
 static UA: LazyLock<Stylesheet> = LazyLock::new(|| Stylesheet::parse(include_str!("ua.css")));
 impl Document {
+    /// First element matching a CSS selector list. Unsupported or overlong selectors return `None`.
     pub fn query_selector(&self, selector: &str) -> Option<NodeId> {
         self.query_from(self.root(), selector)
     }
@@ -30,7 +31,22 @@ impl Document {
             .find_map(|(id, _)| rules.iter().any(|r| r.matches(self, id)).then_some(id))
     }
 }
-pub type ComputedStyle = BTreeMap<&'static str, String>;
+/// Snapshots sharing the same cascade and parent share their computed values.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComputedStyle(Arc<BTreeMap<&'static str, String>>);
+impl ComputedStyle {
+    /// Used only by caches whose lifetime is bounded by the owning style map.
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+}
+impl std::ops::Deref for ComputedStyle {
+    type Target = BTreeMap<&'static str, String>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+/// Computed properties for connected elements of a single document snapshot.
 pub type StyleMap = HashMap<NodeId, ComputedStyle>;
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
@@ -66,8 +82,13 @@ impl Cascade {
             }
         }
     }
-    fn finish(&self, parent: Option<&ComputedStyle>, root: f64) -> ComputedStyle {
-        let mut out = ComputedStyle::new();
+    fn finish(
+        &self,
+        parent: Option<&ComputedStyle>,
+        root: f64,
+        viewport: (f64, f64),
+    ) -> ComputedStyle {
+        let mut out = ComputedStyle::default();
         let mut font = parent.map_or(16., font_size);
         // font-size and color precede the values depending on em and currentColor.
         for &(key, initial, inherited) in PROPERTIES {
@@ -84,9 +105,9 @@ impl Cascade {
             let resolved = if value == "currentcolor" {
                 out["color"].clone()
             } else {
-                resolve(key, value, font, root)
+                resolve(key, value, font, root, viewport)
             };
-            out.insert(key, resolved);
+            Arc::make_mut(&mut out.0).insert(key, resolved);
             if key == "font-size" {
                 font = font_size(&out);
             }
@@ -102,11 +123,12 @@ fn font_size(style: &ComputedStyle) -> f64 {
         .unwrap_or(16.)
 }
 
-/// Compute element styles in tree order. Extra author sheets follow embedded styles.
+/// Compute styles at 1024×768. Extra author sheets follow embedded styles.
 pub fn compute(doc: &Document, extra: &[Stylesheet]) -> StyleMap {
     compute_at(doc, extra, 1024., 768.)
 }
 
+/// Evaluate the cascade, media queries and viewport units in CSS pixels, without loading URLs.
 pub fn compute_at(doc: &Document, extra: &[Stylesheet], width: f64, height: f64) -> StyleMap {
     compute_linked(doc, extra, &HashMap::new(), (width, height))
 }
@@ -149,7 +171,7 @@ fn media_matches(query: &str, (width, height): (f64, f64)) -> bool {
                     "height" => height,
                     _ => return false,
                 };
-                let Some(target) = resolve("width", value, 16., 16.)
+                let Some(target) = resolve("width", value, 16., 16., (width, height))
                     .strip_suffix("px")
                     .and_then(|v| v.parse::<f64>().ok())
                 else {
@@ -182,7 +204,11 @@ impl Stylesheet {
                     .join(src)
                     .map(|u| u.to_string())
                     .unwrap_or_else(|_| src.into());
-                d.value = d.value.replacen(src, &absolute, 1);
+                if let Some((prefix, rest)) = d.value.split_once("url(")
+                    && let Some((_, suffix)) = rest.split_once(')')
+                {
+                    d.value = format!("{prefix}url(\"{absolute}\"){suffix}");
+                }
                 images.push(absolute);
             }
         }
@@ -207,20 +233,18 @@ pub(crate) fn compute_linked(
     let embedded: HashMap<_, _> = doc
         .by_tag("style")
         .filter(|id| !linked.contains_key(id))
-        .filter(|&id| {
-            doc.node(id)
-                .attr("type")
-                .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css"))
-        })
+        .filter(|&id| doc.node(id).is_stylesheet())
         .map(|id| (id, Stylesheet::parse(&doc.text_content(id))))
         .collect();
     let sheets: Vec<_> = std::iter::once(&*UA)
         .chain(doc.walk(doc.root()).filter_map(|(id, _)| {
             let sheet = embedded.get(&id).or_else(|| linked.get(&id))?;
-            doc.node(id)
-                .attr("media")
-                .is_none_or(|m| media_matches(m, viewport))
-                .then_some(sheet)
+            let node = doc.node(id);
+            (node.is_stylesheet()
+                && node
+                    .attr("media")
+                    .is_none_or(|m| media_matches(m, viewport)))
+            .then_some(sheet)
         }))
         .chain(extra)
         .collect();
@@ -236,6 +260,7 @@ pub(crate) fn compute_linked(
         })
         .collect();
     let mut styles = StyleMap::new();
+    let mut shared = HashMap::new();
     let mut root = 16.;
     for (id, _) in doc.walk(doc.root()) {
         let node = doc.node(id);
@@ -261,7 +286,8 @@ pub(crate) fn compute_linked(
                 }
             }
         }
-        for &(index, rule) in &rules {
+        let mut matched = vec![];
+        for (i, &(_, rule)) in rules.iter().enumerate() {
             if let Some(weight) = rule
                 .selectors
                 .iter()
@@ -269,13 +295,30 @@ pub(crate) fn compute_linked(
                 .map(|s| s.specificity)
                 .max()
             {
-                cascade.apply(&rule.declarations, index != 0, false, weight);
+                matched.push((i, weight));
             }
+        }
+        let parent = node.parent.and_then(|p| styles.get(&p));
+        // Arc identities live in `styles` for the entire pass. Never reuse a match
+        // from a different parent, inline declaration or presentational hint.
+        let cacheable =
+            node.attr("style").is_none() && cascade.0.is_empty() && matched.len() <= 128;
+        let key = (parent.map(ComputedStyle::identity), matched);
+        if cacheable && let Some(&other) = shared.get(&key) {
+            styles.insert(id, styles[&other].clone());
+            continue;
+        }
+        for &(i, weight) in &key.1 {
+            let (index, rule) = rules[i];
+            cascade.apply(&rule.declarations, index != 0, false, weight);
         }
         if let Some(inline) = node.attr("style") {
             cascade.apply(&declarations(&tokenize(inline)), true, true, [0; 3]);
         }
-        let style = cascade.finish(node.parent.and_then(|p| styles.get(&p)), root);
+        let style = cascade.finish(parent, root, viewport);
+        if cacheable && shared.len() < 4096 {
+            shared.insert(key, id);
+        }
         if node.parent == Some(doc.root()) {
             root = font_size(&style);
         }

@@ -32,6 +32,9 @@ fn server() -> Url {
                 "/dir/page" => ("200 OK",b"<base href='../resources/'><style>p{color:red}</style><link rel='stylesheet' href='test.css'><style>p{width:30px}</style><p>ok</p><img src='peak.png' width='10'>"),
                 "/resources/test.css" => ("200 OK", b"p{color:blue;width:10px}"),
                 "/resources/peak.png" => ("200 OK", include_bytes!("../peak.png")),
+                "/nostore"=>{hits+=1;("200 OK\r\nCache-Control: no-store",if hits==1{b"first"}else{b"second"})},
+                "/encoding"=>("200 OK\r\nContent-Type: text/html; charset=windows-1251",b"\xcf\xf0\xe8\xe2\xe5\xf2"),
+                "/isolated"=>("200 OK",b"<link rel=stylesheet href='/resources/test.css'><p>Before</p><script>document.querySelector('p').textContent='After';</script><img src='file:///tmp/invalid.png' alt='no-local'>"),
                 "/cycle" => ("301 Moved\r\nLocation: /cycle",b""),
                 "/bad" => ("302 Found\r\nLocation: file:///tmp",b""),
                 "/cache" => {hits+=1; ("200 OK",if hits==1 {b"cached"} else {b"again"})},
@@ -48,6 +51,84 @@ fn server() -> Url {
         }
     });
     base
+}
+
+#[test]
+fn cache_policy_charset_and_cancellation() {
+    let base = server();
+    let mut loader = Loader::default();
+    let url = base.join("nostore").unwrap();
+    assert!(loader.fetch(url.clone(), 1024, &|| true).is_err());
+    assert_eq!(loader.get(url.clone(), 1024).unwrap().text(), "first");
+    assert_eq!(loader.get(url, 1024).unwrap().text(), "second");
+    assert_eq!(
+        loader
+            .get(base.join("encoding").unwrap(), 1024)
+            .unwrap()
+            .text(),
+        "Привет"
+    );
+}
+
+#[test]
+fn host_transport_obeys_cancellation_and_resolves_redirected_css_urls() {
+    fn fixture(url: &Url, _: usize) -> Result<openbss::net::Response, String> {
+        let mut final_url = url.clone();
+        let bytes: &[u8] = match url.path() {
+            "/" => b"<link rel=stylesheet href='site.css'><body></body>",
+            "/site.css" => {
+                final_url.set_path("/assets/base.css");
+                b"body{margin:0;background:url(peak.png) center/contain no-repeat}"
+            }
+            "/assets/peak.png" => include_bytes!("../peak.png"),
+            _ => panic!("unexpected request {url}"),
+        };
+        Ok(openbss::net::Response {
+            url: final_url,
+            bytes: bytes.into(),
+            content_type: String::new(),
+        })
+    }
+    let mut loader = Loader::with_transport(fixture);
+    let source = Source::address("https://fixture.invalid/").unwrap();
+    assert!(
+        loader
+            .fetch(source.url.join("cancel").unwrap(), 128, &|| true)
+            .is_err()
+    );
+    assert!(loader.get(source.url.clone(), 2).is_err());
+    let loaded = loader.load(source, &|| false).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    let page = Page::from_loaded_at(loaded, &[], 100., 100.);
+    let mut surface = page.raster(&page.layout(100., 100.)).unwrap();
+    let center = 50 * surface.stride() as usize + 50 * 4;
+    assert_ne!(&surface.data().unwrap()[center..center + 4], &[255; 4]);
+}
+
+#[test]
+#[ignore = "requires Bubblewrap user namespaces and prlimit"]
+fn sandbox_cli_fetch_to_layout() {
+    let url = server();
+    let run = |path: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_openbss"))
+            .args(["--layout", url.join(path).unwrap().as_str()])
+            .output()
+            .unwrap()
+    };
+    let result = run("isolated");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        text.contains("After") && text.contains("w=10.00") && text.contains("no-local"),
+        "{text}"
+    );
+    let result = run("missing");
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("404"));
 }
 
 #[test]

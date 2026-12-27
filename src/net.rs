@@ -13,20 +13,26 @@ use std::{
 use url::Url;
 
 const MIB: usize = 1024 * 1024;
+/// Maximum document body in bytes, before character decoding.
 pub const DOCUMENT_LIMIT: usize = 8 * MIB;
 const CSS_LIMIT: usize = 2 * MIB;
 const IMAGE_LIMIT: usize = 24 * MIB;
 const CACHE_LIMIT: usize = 48 * MIB;
 const MAX_REDIRECTS: usize = 8;
 
+/// Successful response after following redirects and decompressing the body.
 #[derive(Debug, Clone)]
 pub struct Response {
+    /// Final URL, including the effective fragment.
     pub url: Url,
+    /// Body shared with the session cache when cacheable.
     pub bytes: Arc<[u8]>,
+    /// Content-Type including parameters, empty if absent.
     pub content_type: String,
 }
 
 impl Response {
+    /// Decode using the declared charset or UTF-8, with BOM detection and replacement.
     pub fn text(&self) -> String {
         let encoding = self
             .content_type
@@ -91,7 +97,10 @@ struct Entry {
 pub struct Loader {
     cache: VecDeque<Entry>,
     timeout: Duration,
+    transport: Option<Transport>,
 }
+/// Host-supplied HTTP(S) request, given a URL and the maximum decoded body size.
+pub type Transport = fn(&Url, usize) -> Result<Response, String>;
 impl Default for Loader {
     fn default() -> Self {
         Self::new(Duration::from_secs(12))
@@ -99,26 +108,54 @@ impl Default for Loader {
 }
 
 impl Loader {
+    /// Create a session with a redirect-chain timeout clamped to 1 ms through 120 s.
     pub fn new(timeout: Duration) -> Self {
         Self {
             cache: VecDeque::new(),
             timeout: timeout.clamp(Duration::from_millis(1), Duration::from_secs(120)),
+            transport: None,
         }
     }
+    /// Drop all cached responses for this session.
     pub fn clear(&mut self) {
         self.cache.clear();
     }
+    /// Route HTTP requests through a host-owned transport, e.g. a sandbox broker.
+    /// The callback owns TLS validation, redirect handling, caching and deadlines.
+    pub fn with_transport(transport: Transport) -> Self {
+        Self {
+            transport: Some(transport),
+            ..Self::default()
+        }
+    }
 
+    /// Blocking HTTP(S) GET with a maximum uncompressed body size in bytes.
     pub fn get(&mut self, url: Url, limit: usize) -> Result<Response, String> {
         self.fetch(url, limit, &|| false)
     }
 
-    fn fetch(
+    /// Like [`Self::get`], with cooperative cancellation when `cancel` returns true.
+    pub fn fetch(
         &mut self,
         mut url: Url,
         limit: usize,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Response, String> {
+        if let Some(send) = self.transport {
+            validate(&url)?;
+            if cancel() {
+                return Err("Загрузка отменена".into());
+            }
+            let response = send(&url, limit)?;
+            if cancel() {
+                return Err("Загрузка отменена".into());
+            }
+            validate(&response.url)?;
+            if response.bytes.len() > limit {
+                return Err(too_large(limit));
+            }
+            return Ok(response);
+        }
         let start = Instant::now();
         for hop in 0..=MAX_REDIRECTS {
             validate(&url)?;
@@ -247,8 +284,10 @@ fn too_large(limit: usize) -> String {
     format!("Ответ превышает лимит {limit} байт")
 }
 
+/// A validated network address, local path, embedded demo or in-memory document.
 #[derive(Clone, Debug)]
 pub struct Source {
+    /// Address used for loading and resolving relative references.
     pub url: Url,
     html: Option<Arc<str>>,
 }
@@ -274,11 +313,13 @@ impl Source {
         }
         Ok(Self { url, html: None })
     }
+    /// Validate an absolute HTTP(S) URL without embedded credentials.
     pub fn address(address: &str) -> Result<Self, String> {
         let url = Url::parse(address).map_err(|e| format!("URL: {e}"))?;
         validate(&url)?;
         Ok(Self { url, html: None })
     }
+    /// Resolve an existing path to a canonical file URL.
     pub fn file(path: &Path) -> Result<Self, String> {
         let path = path
             .canonicalize()
@@ -288,24 +329,33 @@ impl Source {
             html: None,
         })
     }
+    /// Create a source at `about:stdin` without a local resource directory.
     pub fn inline(html: impl Into<Arc<str>>) -> Self {
         Self {
             url: Url::parse("about:stdin").unwrap(),
             html: Some(html.into()),
         }
     }
+    /// The bundled HTML demonstration with two embedded image resources.
     pub fn demo() -> Self {
         Self {
             url: Url::parse("about:demo").unwrap(),
             html: Some(include_str!("../demo.html").into()),
         }
     }
+    /// Read only the main document, updating its URL on successful redirects.
     pub fn read(
         &mut self,
         loader: &mut Loader,
         cancel: &dyn Fn() -> bool,
     ) -> Result<String, String> {
+        if cancel() {
+            return Err("Загрузка отменена".into());
+        }
         if let Some(html) = &self.html {
+            if html.len() > DOCUMENT_LIMIT {
+                return Err(too_large(DOCUMENT_LIMIT));
+            }
             return Ok(html.to_string());
         }
         if let Ok(path) = self.url.to_file_path() {
@@ -334,21 +384,30 @@ fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
 
 /// Data that can cross the worker/main thread boundary before image decoding.
 pub struct Loaded {
+    /// Source after following redirects.
     pub source: Source,
+    /// Base address for relative URLs, accounting for the first HTML base href.
     pub base: Url,
+    /// Parsed tree before script execution.
     pub doc: Document,
+    /// Non-fatal diagnostics from resource discovery and loading.
     pub warnings: Vec<String>,
     pub(crate) sheets: HashMap<NodeId, Stylesheet>,
     pub(crate) images: HashMap<String, Arc<[u8]>>,
 }
 
 impl Loader {
+    /// Read, parse and load page resources synchronously, without executing scripts.
+    /// Returns an error for cancellation or a main document failure.
     pub fn load(
         &mut self,
         mut source: Source,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Loaded, String> {
         let doc = parse(&source.read(self, cancel)?);
+        if doc.node_count() > 100_000 {
+            return Err("Лимит DOM: 100000 узлов".into());
+        }
         self.resources(doc, source, true, cancel)
     }
 
@@ -397,24 +456,13 @@ impl Loader {
                 }
             }
             let (src, limit) = match node.tag() {
-                Some("style")
-                    if node
-                        .attr("type")
-                        .is_none_or(|v| v.is_empty() || v.eq_ignore_ascii_case("text/css")) =>
-                {
+                Some("style") if node.is_stylesheet() => {
                     let mut sheet = Stylesheet::parse(&doc.text_content(id));
                     queue.extend(sheet.backgrounds(&base).into_iter().map(|src| (None, src)));
                     sheets.insert(id, sheet);
                     continue;
                 }
-                Some("link")
-                    if node.attr("rel").is_some_and(|v| {
-                        v.split_ascii_whitespace()
-                            .any(|s| s.eq_ignore_ascii_case("stylesheet"))
-                    }) && node.attr("disabled").is_none() =>
-                {
-                    (node.attr("href"), CSS_LIMIT)
-                }
+                Some("link") if node.is_stylesheet() => (node.attr("href"), CSS_LIMIT),
                 Some("img") => (node.attr("src"), IMAGE_LIMIT),
                 _ => continue,
             };
@@ -502,6 +550,9 @@ impl Loader {
                     src.chars().take(160).collect::<String>()
                 )),
             }
+        }
+        if cancel() {
+            return Err("Загрузка отменена".into());
         }
         Ok(Loaded {
             doc,

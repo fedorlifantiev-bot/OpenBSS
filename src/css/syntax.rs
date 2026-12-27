@@ -1,14 +1,20 @@
 use super::selectors::Selector;
 
+/// Lexical unit used by the CSS subset parser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
+    /// A sequence of identifier or number characters.
     Word(String),
+    /// Contents of a quoted string.
     Quoted(String),
+    /// A single punctuation character.
     Symbol(char),
+    /// One or more whitespace characters.
     Space,
 }
 use Token::*;
 
+/// Split CSS into tokens, discarding comments and coalescing whitespace.
 pub fn tokenize(input: &str) -> Vec<Token> {
     let mut chars = input.chars().peekable();
     let mut out = vec![];
@@ -148,11 +154,13 @@ pub(super) struct Rule {
     pub media: Vec<String>,
 }
 
+/// Reusable parsed author rules, including their media conditions.
 #[derive(Debug, Default, Clone)]
 pub struct Stylesheet {
     pub(super) rules: Vec<Rule>,
 }
 impl Stylesheet {
+    /// Parse CSS text without fetching resources. Unsupported rules are skipped.
     pub fn parse(css: &str) -> Self {
         let mut sheet = Self::default();
         sheet.parse_rules(&tokenize(css), &mut Vec::new());
@@ -206,6 +214,7 @@ impl Stylesheet {
             });
         }
     }
+    /// Number of parsed style rules, including those in inactive media blocks.
     pub fn rule_count(&self) -> usize {
         self.rules.len()
     }

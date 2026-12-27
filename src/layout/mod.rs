@@ -13,29 +13,46 @@ use std::collections::HashMap;
 use std::fmt::Write;
 pub(crate) use text::Measure;
 use text::line_height;
+/// Intrinsic image `(width, height)` in positive CSS pixels, by element.
 pub type ImageSizes = HashMap<NodeId, (f64, f64)>;
 
+/// Role of a fragment in the layout tree.
 #[derive(Debug, PartialEq)]
 pub enum BoxKind {
+    /// Synthetic root matching the requested viewport.
     Viewport,
+    /// Block-level element.
     Block,
+    /// Generated line containing text and atomic inline fragments.
     Line,
+    /// One measured text fragment.
     Text(String),
+    /// An atomic inline or flex item box.
     InlineBlock,
+    /// Replaced element with known image dimensions.
     Image,
 }
 
+/// One fragment of a layout snapshot. Coordinates reflect zero vertical scroll.
 #[derive(Debug)]
 pub struct LayoutBox {
+    /// How the fragment participates in layout and painting.
     pub kind: BoxKind,
     /// DOM element providing the style; text fragments use their parent element.
     pub node: NodeId,
+    /// Content rectangle excluding padding and border.
     pub content: Rect,
+    /// Used margins after resolving automatic horizontal margins.
     pub margin: Edges,
+    /// Visible border widths.
     pub border: Edges,
+    /// Insets between content and border.
     pub padding: Edges,
+    /// Child fragments in painting order.
     pub children: Vec<LayoutBox>,
+    /// Whether this fragment anchors its subtree to the viewport.
     pub fixed: bool,
+    /// Whether descendants are clipped at the padding edge.
     pub clips: bool,
 }
 impl LayoutBox {
@@ -52,9 +69,11 @@ impl LayoutBox {
             clips: false,
         }
     }
+    /// Content, padding and border as a single rectangle.
     pub fn border_box(&self) -> Rect {
         self.content.expand(self.padding).expand(self.border)
     }
+    /// Border box expanded by the margins.
     pub fn margin_box(&self) -> Rect {
         self.border_box().expand(self.margin)
     }
@@ -65,6 +84,7 @@ impl LayoutBox {
             c.shift(dx, dy);
         }
     }
+    /// Diagnostic text tree using element names from the original document.
     pub fn dump(&self, doc: &Document) -> String {
         let mut out = String::new();
         let mut stack = vec![(self, 0)];
@@ -128,10 +148,12 @@ impl Sizing {
     }
 }
 
-/// Reuse a computed style map when the viewport changes.
+/// Lay out a document without intrinsic image sizes. Supply styles computed for this viewport.
+/// A style map missing connected elements may cause a panic.
 pub fn compute(doc: &Document, styles: &StyleMap, width: f64, height: f64) -> LayoutBox {
     with_images(doc, styles, width, height, &ImageSizes::new())
 }
+/// Like [`compute`], using caller-provided image sizes for replaced elements.
 pub fn with_images(
     doc: &Document,
     styles: &StyleMap,
@@ -204,7 +226,7 @@ impl Engine<'_> {
         let image = self.images.get(&id);
         let auto = if let Some(&(w, h)) = image {
             vertical.specified.map_or(w, |v| v * w / h)
-        } else if inline && axis.specified.is_none() {
+        } else if inline && axis.specified.is_none() && sizing.width.is_none() {
             self.measure
                 .width(s, &self.doc.text_content(id))
                 .min(available)
@@ -237,7 +259,17 @@ impl Engine<'_> {
         let y = parent.y + collapse(previous, margin.top) + border.top + padding.top;
         let mut flow = Flow::new(id, s, x, y, width, definite);
         if let Some(text) = self.doc.control_text(id) {
-            self.words(id, &text, &mut flow);
+            if self.doc.node(id).tag() == Some("textarea") {
+                for (index, line) in text.split('\n').enumerate() {
+                    if index > 0 {
+                        flow.flush(true);
+                    }
+                    self.words(id, line, &mut flow);
+                }
+            } else {
+                flow.y += definite.map_or(0., |h| ((h - flow.min_line) / 2.).max(0.));
+                self.words(id, &text, &mut flow);
+            }
         } else if matches!(s["display"].as_str(), "flex" | "inline-flex" | "table-row") {
             self.flex(id, &mut flow);
         } else {
